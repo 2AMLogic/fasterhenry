@@ -10,6 +10,10 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Entries
 
+### 2026-11-29
+
+- **PR #409**: chore(loom): resync installed Loom to v0.20.59
+
 ### 2026-11-28
 
 - **PR #407**: chore: resync installed Loom surfaces
@@ -275,47 +279,6 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 - **Issue #131** (closed): Hygiene: the test suite leaves an untracked Zc.mat at the repo root
 
-### 2026-09-29
-
-- **Issue #124** (closed): Plane mesh: a background-resolution band merges with a finer one and widens it across the axis
-- **Issue #122** (closed): Deck reader: 'file=' on a ground plane is an input hierarchy file, not an output option
-- **Issue #118** (closed): Deck reader: contact cell sizes are applied along global x/y, but the public memo defines them in the plane's own p1->p2 coordinate system
-- **Issue #116** (closed): Deck reader: a contact point/line met on one axis still perturbs that axis's mesh
-- **Issue #113** (closed): Deck reader: 'contact initial_grid' / 'initial_mesh_grid' need the documented row/column convention
-- **Issue #110** (closed): Deck reader: the 'contact trace' refinement primitive
-- **Issue #95** (closed): Deck reader: 'contact rect' takes corners where the documented form takes a centre and widths
-- **Issue #94** (closed): CI: extend the cargo-deny gate with a [sources] check (crates.io only, no git dependencies)
-
-### 2026-09-28
-
-- **Issue #114** (closed): inp parser panics instead of erroring on a deck with no segments and no planes
-- **Issue #112** (closed): Simplify inp.rs: split the 394-line parse_plane_statement into per-clause helpers
-- **Issue #109** (closed): Deck reader: the 'contact circle' refinement primitive
-- **Issue #108** (closed): Simplify inp.rs: split the 804-line parse_with_options into per-directive functions
-- **Issue #106** (closed): Docs: two stale cross-references left by #98's hole-model widening (CHANGELOG line 61, inp.rs intra-doc link)
-- **Issue #101** (closed): Deck reader: named equipotential contacts ('equiv_rect', 'connection') and the initial-grid forms
-- **Issue #100** (closed): Deck reader: the 'contact point' / 'line' / 'circle' / 'trace' refinement primitives
-- **Issue #99** (closed): Deck reader: decide the disposition of 'hole user1'…'user7' (library predicate, or permanent rejection)
-- **Issue #98** (closed): Deck reader: 'hole point' and 'hole circle' need a non-rectangular hole model
-- **Issue #97** (closed): Ship a third-party license bundle for Apache-2.0-only dependencies with binary distributions
-- **Issue #88** (closed): Deck reader: accept rho= directly on the corner-point G plane form
-- **Issue #87** (closed): Consider #[non_exhaustive] on public solver enums (Discretization, SolveError) before 0.2.0
-- **Issue #83** (closed): Deck reader: compatibility mode for third-party FastHenry decks (implicit first-line title)
-- **Issue #80** (closed): Deck reader: ground-plane hole and contact shapes the plane model cannot represent yet
-- **Issue #75** (closed): CI: cargo-deny license allowlist gate for the dependency tree
-- **Issue #73** (closed): CLI: drop-in FastHenry mode (fasterhenry deck.inp writes Zc.mat) and --solver override
-- **Issue #72** (closed): Deck reader: audit against the public FastHenry format and commit a compatibility table
-- **Issue #71** (closed): Deck reader: rw/rh non-uniform filament ratios and wx/wy/wz width direction on segments
-- **Issue #70** (closed): Deck reader: accept rho= (resistivity) and the full documented .units list
-- **Issue #69** (closed): Deck reader: FastHenry ground-plane (G) statement syntax, with in-plane nodes, holes and contacts
-
-### 2026-09-27
-
-- **Issue #67** (closed): gitignore: add .claude/skills/repo/logs/ so guard-hook logs don't block fleet resync (2am#1184)
-- **Issue #65** (closed): ci: Actions cache at 9.94/10 GB (99%) — no save-if on either rust-cache step, plus a 0.955 GB venv cached per ref
-- **Issue #63** (closed): Slot-differential PyPEEC bound has only 0.5 pp of headroom now that the gate actually runs
-- **Issue #44** (closed): pFFT scaling benchmark and dense/iterative size threshold
-
 ### 2026-10-06
 
 - **PR #163**: Compat: approximate diagonal contact trace by padded bounding box (#157)
@@ -336,63 +299,4 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 - **PR #89**: chore: update Repo Skills 0.11.17 → 0.14.1
 - **PR #133**: chore: ignore the CLI's default Zc.mat output
-
-### 2026-09-29
-
-- **PR #132**: fix(deck): accept 'file=NONE' and reject a named hierarchy file correctly
-- **PR #129**: fix(deck): read a contact clause's x/y lengths in the plane's own coordinate system
-- **PR #130**: feat(deck): read 'contact rect' in its documented centre/widths/cell form too
-- **PR #121**: feat(deck): 'contact trace' along x or y as its documented five contact lines
-- **PR #128**: fix(plane): drop a whole-axis background band before merging bands
-- **PR #127**: ci(deny): gate dependency sources on crates.io only, no git dependencies
-- **PR #126**: feat(deck): 'contact initial_grid' / 'initial_mesh_grid' with the documented row/column convention
-- **PR #125**: fix(deck): a one-axis-met contact point/line leaves that axis's mesh alone
-
-### 2026-09-28
-
-- **PR #123**: fix: error instead of panic on a deck with no conductor
-- **PR #120**: feat(deck): 'contact circle' is not a documented shape — permanent rejection with the bounding-square alternative
-- **PR #119**: refactor: split parse_plane_statement into per-clause helpers
-- **PR #117**: Deck reader: named contact areas ('contact equiv_rect', 'contact connection')
-- **PR #115**: feat(inp): contact point / contact line refinement clauses
-- **PR #111**: refactor(inp): split the deck parser into a DeckBuilder with per-directive methods
-- **PR #107**: decide: 'hole user1'…'user7' are permanently rejected (issue #99)
-- **PR #104**: feat(plane): non-rectangular hole model (hole point / hole circle)
-- **PR #103**: feat(ci): ship a third-party license bundle for the Apache-2.0-only dependencies
-- **PR #102**: feat(inp): accept the FastHenry 'contact decay_rect' ground-plane clause
-- **PR #93**: ci: gate the dependency tree on a cargo-deny license allowlist
-- **PR #96**: feat(cli): drop-in FastHenry invocation mode (fasterhenry deck.inp)
-- **PR #92**: feat(api): mark growing public enums #[non_exhaustive] before 0.2.0
-- **PR #91**: feat(inp): accept rho= on the corner-point G plane statement
-- **PR #90**: feat(inp): opt-in FastHenry compat mode with an implicit first-line title
-- **PR #85**: Deck reader: rw/rh filament ratios and wx/wy/wz width direction
-- **PR #86**: docs: refresh WORK_PLAN/WORK_LOG; add tools/ and docs/ READMEs
-- **PR #84**: Deck reader: audit against public FastHenry format, commit compatibility table
-- **PR #82**: Deck reader: accept rho= and the full documented .units list
-- **PR #81**: feat(inp): accept FastHenry's ground-plane (G) statement syntax
-
-### 2026-09-27
-
-- **PR #78**: docs: record thin margin on the slot-differential PyPEEC bounds
-- **PR #79**: chore(gitignore): ignore .claude/skills/repo/logs/ so guard-hook logs don't block fleet resync
-- **PR #77**: release: 0.1.1
-- **PR #56**: feat(scaling): pFFT/dense size threshold and the benchmark behind it (#44)
-- **PR #68**: ci: tag-triggered crates.io release via Trusted Publishing
-- **PR #66**: ci: restrict Actions cache saves to main (rust-cache save-if, PyPEEC venv split)
-
-### 2026-09-27
-
-- **0.1.0 published to crates.io** (`fasterhenry`, `fasterhenry-cli`; #9, release prep PR #64) — first release: dense + pFFT/GMRES solvers, ground planes, skin-depth grading, coupling truncation, MAT v4 / SPICE output
-- **Tag-triggered release workflow** (PR #68): crates.io Trusted Publishing on `v*` tags, resumes a partial publish on re-run
-- **0.1.1 published** (PR #77): dense/iterative size threshold and `--solver` (#44, PR #56). Library published by the release workflow; CLI by hand after its Trusted Publishing entry was found misconfigured (fixed)
-- **0.2.0 epic filed** (#76, children #69–#75): drop-in FastHenry replacement. #69 (FastHenry `G` plane syntax) merged
-
-### 2026-09-28
-
-- **Issue #6** (closed): Epic: fasterhenry M0 → release — dense validated core, physics completeness, acceleration, crates.io
-
-### 2026-09-27
-
-- **Issue #9** (closed): Publish 0.0.1 to crates.io to reserve fasterhenry + fasterhenry-cli (once M0 merits it)
-- **Issue #24** (closed): Precorrected-FFT acceleration for large problems
 
