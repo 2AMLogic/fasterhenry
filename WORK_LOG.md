@@ -8,6 +8,12 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 
+## Entries
+
+### 2026-11-28
+
+- **PR #407**: chore: resync installed Loom surfaces
+
 ### 2026-11-24
 
 - **PR #404**: refactor: remove ten never-called public accessors from the library API
