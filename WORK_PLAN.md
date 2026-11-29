@@ -18,9 +18,10 @@ it is waiting on, see the "Blocked and waiting" table in
 direction behind this queue, and it is where operator-owned items are explained.
 
 <!-- guide:plan-body:start -->
+_Generated: 2026-11-29T20:22:53Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
-Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — only a human merge decision is missing.
+Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
 _None._
 
@@ -34,11 +35,17 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-- **#311**: site: landing page that says what it does, with proof figures, an example and a Get started page
+- **#311**: site: landing page that says what it does, with proof figures, an example and a Get started page *(held)*
 
 ## Ready
 
-Human-approved issues ready for implementation (`loom:issue`).
+Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
+
+_None._
+
+## Issues with Open PRs (Not Dispatchable)
+
+`loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
 _None._
 
@@ -56,7 +63,7 @@ _None._
 
 ## Approved (Awaiting Merge)
 
-PRs that passed review and are queued for Champion auto-merge (`loom:pr`).
+PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
 _None._
 
@@ -64,16 +71,16 @@ _None._
 
 Issues carrying `loom:curated`.
 
-- **#166**: Champion merges blocked: branch-protection read returns 403 (Resource not accessible by integration) *(curated)*
-- **#243**: fasterhenry.org: public demo site (landing, gallery, benchmarks, validation, FastHenry compat) on Cloudflare Pages *(curated)*
-- **#295**: Conductivity models: temperature coefficient and nanoscale size effects (Fuchs–Sondheimer, Mayadas–Shatzkes) *(curated)*
-- **#311**: site: landing page that says what it does, with proof figures, an example and a Get started page *(curated)*
+- **#166**: Champion merges blocked: branch-protection read returns 403 (Resource not accessible by integration) *(curated)* *(held)*
+- **#243**: fasterhenry.org: public demo site (landing, gallery, benchmarks, validation, FastHenry compat) on Cloudflare Pages *(curated)* *(held)*
+- **#295**: Conductivity models: temperature coefficient and nanoscale size effects (Fuchs–Sondheimer, Mayadas–Shatzkes) *(curated)* *(held)*
+- **#311**: site: landing page that says what it does, with proof figures, an example and a Get started page *(curated)* *(held)*
 
 ## Proposed (Architect / Hermit)
 
-- **#171**: Refactor: split the 8.5k-line fasterhenry-cli/src/inp.rs into an inp/ module directory *(architect)*
-- **#208**: Split inp.rs: move 5k-line inline test module into a child file *(hermit)*
-- **#317**: Remove site/gen_hero.py: duplicates tools/gallery_figures.py for the spiral deck *(hermit)*
+- **#171**: Refactor: split the 8.5k-line fasterhenry-cli/src/inp.rs into an inp/ module directory *(architect)* *(held)*
+- **#208**: Split inp.rs: move 5k-line inline test module into a child file *(hermit)* *(held)*
+- **#317**: Remove site/gen_hero.py: duplicates tools/gallery_figures.py for the spiral deck *(hermit)* *(held)*
 
 ## Epics
 
@@ -87,8 +94,9 @@ Issues carrying `loom:curated`.
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
 | Important | 1 |
-| Ready (`loom:issue`) | 0 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 0 |
+| Held, no other bucket | 5 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 4 |
