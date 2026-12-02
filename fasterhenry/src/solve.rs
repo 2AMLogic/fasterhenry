@@ -709,7 +709,7 @@ impl MeshSystem {
         let start = Instant::now();
         // Validate the coupling against the geometry before paying for
         // anything, so a typo in a group name costs nothing.
-        let truncation_warnings = coupling.truncation_warnings(geometry)?;
+        let (truncation_warnings, resolved) = coupling.resolve_with_warnings(geometry)?;
         let (filaments, per_segment) = discretize_geometry(geometry, discretization)?;
         // Validate the ports before paying for the inductance matrix.
         let (mesh, layout) = Layout::build_with_mesh(geometry, &per_segment, ports)?;
@@ -717,10 +717,11 @@ impl MeshSystem {
         let resistances: Vec<f64> = filaments.iter().map(filament_resistance).collect();
 
         let inductance_start = Instant::now();
-        let inductance = if coupling.is_all_pairs() {
-            partial_inductance_matrix(&filaments)?
-        } else {
-            partial_inductance_matrix_masked(&filaments, &coupling.pair_mask(&per_segment)?)?
+        let inductance = match resolved {
+            Some(groups) => {
+                partial_inductance_matrix_masked(&filaments, &groups.into_pair_mask(&per_segment))?
+            }
+            None => partial_inductance_matrix(&filaments)?,
         };
         let inductance_seconds = inductance_start.elapsed().as_secs_f64();
 

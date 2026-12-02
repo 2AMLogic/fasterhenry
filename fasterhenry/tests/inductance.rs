@@ -916,6 +916,16 @@ fn detailed_matrix_mirrors_unresolved_entries_and_preserves_self_terms() {
 }
 
 #[test]
+fn pair_mask_symmetrizes_the_predicate_and_keeps_the_diagonal() {
+    let mask = PairMask::from_groups(vec![0, 1, 2], 3, |a, b| (a, b) == (1, 0));
+    for i in 0..3 {
+        for j in 0..3 {
+            assert_eq!(mask.keeps(i, j), i == j || (i < 2 && j < 2));
+        }
+    }
+}
+
+#[test]
 fn detailed_batches_preserve_empty_shapes() {
     let one = [bar_x(1.0, 0.1, 0.05)];
     for (rows, cols) in [(&[][..], &one[..]), (&one[..], &[][..]), (&[][..], &[][..])] {
