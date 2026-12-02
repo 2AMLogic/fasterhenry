@@ -3,7 +3,7 @@ import re, subprocess, sys, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import build, compat, mdinline, tablehtml
+import build, charts, compat, mdinline, tablehtml
 
 SRC = "docs/validation.md"
 
@@ -323,8 +323,8 @@ class Benchmarks(unittest.TestCase):
         for t in ("1k", "10k", "100k"):
             self.assertIn(f">{t}</text>", self.svg)
         self.assertNotIn("100,000", self.svg)
-        self.assertEqual(self.render.compact(100000), "100k")
-        self.assertEqual(self.render.compact(10), "10")
+        self.assertEqual(charts.compact_count(100000), "100k")
+        self.assertEqual(charts.compact_count(10), "10")
         W = int(re.search(r'viewBox="0 0 (\d+) (\d+)"', self.svg).group(1))
         H = int(re.search(r'viewBox="0 0 (\d+) (\d+)"', self.svg).group(2))
         for x in re.findall(r'<text class="tx" x="([\d.]+)" y="[\d.]+" text-anchor="middle">\d+k?</text>', self.svg):
@@ -370,10 +370,6 @@ class Validation(unittest.TestCase):
     def test_dropped_block_that_moved_fails_the_build(self):
         with self.assertRaises(KeyError):
             self.render.validation_body(self.doc.replace("**Margin is thin", "**Margin"), self.bench, build.render_markdown)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class Charts(unittest.TestCase):
@@ -436,3 +432,7 @@ class Charts(unittest.TestCase):
         svg = self.gen_hero.figure(self.hero, self.charts.COMPACT)
         for x, anchor in re.findall(r'<text class="tx" x="([\d.]+)" y="[\d.]+" text-anchor="(\w+)"', svg):
             self.assertLess(float(x), 300 - 18 + 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -10,7 +10,7 @@ Inline markdown, table-cell splitting and issue links come from
 site/mdinline.py, the module build.py renders its own markdown sources with, so
 a link or a code span holding a `|` renders the same here as it does there.
 """
-import json, math, re
+import re
 from html import escape
 from pathlib import Path
 
@@ -167,10 +167,6 @@ def scaling_points(scaling_text):
             i_d, i_i = header.index("dense s"), header.index("iterative s")
             return [(number(r[0]), number(r[i_d]), number(r[i_i])) for r in rows]
     raise KeyError("scaling table")
-
-
-def compact(n):
-    return charts.compact_count(n)
 
 
 SCALING_TITLE = "Dense versus pFFT + GMRES wall clock against filament count"

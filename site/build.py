@@ -9,22 +9,21 @@ becomes /index.html, any other `name.html` becomes /name/index.html. The hero
 figure data under site/assets/ is committed (regenerate: site/gen_hero.py);
 charts are drawn by site/charts.py and inlined so they follow the page theme.
 
-NAV is the whole navigation. Pages that sibling issues will add are listed
-with ready=False: they render as plain text ("soon") until their fragment
-exists, then turn into links automatically.
+NAV is the whole navigation. A listed page whose fragment does not exist yet
+renders as plain text ("soon") until the fragment exists, then turns into a
+link automatically.
 
 A fragment whose body comes from a placeholder (benchmarks) names its document
-with `<!-- origin: docs/x.md -->`; with `source` this yields the page's one
+with `<!-- origin: docs/x.md -->`; this yields the page's one
 "Source: docs/x.md" footer line. Every page also ends with a "Next" link that
 follows NAV (see page_sequence), and any page with TOC_MIN or more h2/h3
 headings gets an "On this page" contents list (add_toc) built from the final
 HTML, so placeholder-supplied bodies are covered too.
 
-A fragment may also carry `<!-- source: docs/x.md -->`: that markdown file is
-rendered (render_markdown, a small stdlib renderer for what the docs use:
-headings, paragraphs, fenced code, tables, lists, inline code, links,
-emphasis) and appended after the fragment's own HTML, so the docs stay the
-single source of truth. Relative links in a source become
+Doc-derived bodies (FastHenry users, validation) are rendered from the docs
+with render_markdown, a small stdlib renderer for what the docs use: headings,
+paragraphs, fenced code, tables, lists, inline code, links, emphasis, so the
+docs stay the single source of truth. Relative links in a source become
 {{repo}}/blob/main/<path> URLs; a link to a file that does not exist fails the
 build. The inline level of that renderer -- spans, table-cell splitting,
 heading ids and issue links -- is site/mdinline.py, shared with render.py and
@@ -90,7 +89,7 @@ def next_html(current, built):
 
 
 def source_html(meta):
-    src = meta.get("source") or meta.get("origin")
+    src = meta.get("origin")
     if not src:
         return ""
     return f'<p class="source">Source: <a href="{{{{repo}}}}/blob/main/{escape(src, quote=True)}"><code>{escape(src)}</code></a></p>\n'
@@ -135,26 +134,12 @@ def add_toc(body):
 
 def parse(path):
     text = path.read_text()
-    meta = dict(re.findall(r"<!--\s*(title|description|source|origin):\s*(.*?)\s*-->", text))
-    body = re.sub(r"<!--\s*(?:title|description|source|origin):.*?-->\n?", "", text)
+    meta = dict(re.findall(r"<!--\s*(title|description|origin):\s*(.*?)\s*-->", text))
+    body = re.sub(r"<!--\s*(?:title|description|origin):.*?-->\n?", "", text)
     for k in ("title", "description"):
         if k not in meta:
             sys.exit(f"{path}: missing <!-- {k}: ... --> header")
-    if "source" in meta:
-        src = ROOT / meta["source"]
-        if not src.is_file():
-            sys.exit(f"{path}: source {meta['source']} does not exist")
-        body = doc_page(body, render_markdown(src.read_text(), meta["source"]))
     return meta, body
-
-
-def doc_page(note, doc_html):
-    """Doc-derived page: the document's own H1 first, then the fragment's note as a
-    small muted provenance line, then the rest of the document (one H1 per page)."""
-    m = re.match(r"<h1 [^>]*>.*?</h1>\n?", doc_html, re.S)
-    head, rest = (m.group(0), doc_html[m.end():]) if m else ("", doc_html)
-    note = note.replace('<p class="lede">', '<p class="provenance">', 1)
-    return head + note + rest
 
 
 # ---- markdown rendering (stdlib only; covers what docs/*.md use) -----------
@@ -346,7 +331,6 @@ def fasthenry_users_body():
         else:
             close()
             kinds = []
-            fam = [None, kinds]
 
             def hook(head, rows, title=title, kinds=kinds):
                 if not compat.is_audit_table(head):
