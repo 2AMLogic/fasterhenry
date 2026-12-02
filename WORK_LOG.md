@@ -12,6 +12,8 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ### 2026-12-02
 
+- **PR #417**: chore(site): remove dead source-header/doc_page pipeline and leftover shims
+- **Issue #416** (closed): Remove dead <!-- source: --> / doc_page() pipeline and leftover shims in site/
 - **PR #413**: Bump Repo Skills 0.26.1 -> 0.27.3
 
 ### 2026-11-29
