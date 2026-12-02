@@ -3366,31 +3366,19 @@ impl Names {
     }
 
     fn lookup(&self, name: &str, line: usize) -> Result<usize, ParseError> {
-        let mut id = self
+        let id = self
             .ids
             .get(&node_key(name))
             .ok_or_else(|| err(line, format!("unknown node '{name}'")))?
             .slot;
+        Ok(self.canonical(id))
+    }
+
+    fn canonical(&self, mut id: usize) -> usize {
         while let Some(&target) = self.aliases.get(&id) {
             id = target;
         }
-        Ok(id)
-    }
-
-    /// The final index of every live slot: aliased-away slots are dropped
-    /// and the rest compacted in order.
-    fn compaction(&self, slot_count: usize) -> Vec<Option<usize>> {
-        let mut live = 0;
-        (0..slot_count)
-            .map(|slot| {
-                if self.aliases.contains_key(&slot) {
-                    None
-                } else {
-                    live += 1;
-                    Some(live - 1)
-                }
-            })
-            .collect()
+        id
     }
 }
 
@@ -4459,14 +4447,7 @@ impl DeckBuilder {
         // remap every reference. Resolution follows the alias chain, so a
         // reference declared *before* the .equiv directive lands on the
         // canonical node too — the deck is one circuit, not a timeline.
-        let compaction = names.compaction(positions.len());
-        let resolve = |slot: usize| -> usize {
-            let mut id = slot;
-            while let Some(&target) = names.aliases.get(&id) {
-                id = target;
-            }
-            compaction[id].expect("a canonical node is live by construction")
-        };
+        let resolve = |slot: usize| names.canonical(slot);
         // Assembly: ground-plane meshes first (their cell nodes and bars), then
         // the declared nodes, then the segments — with every endpoint that
         // lands in a plane's footprint snapped to the nearest live cell node.
@@ -4487,9 +4468,8 @@ impl DeckBuilder {
         // snap to the nearest live cell node. Plane ids are final here; the
         // declared nodes that are still referenced as themselves get their ids
         // below (a snapped endpoint's declared node is dropped, not orphaned).
-        let snap = |slot: usize| -> Result<Option<usize>, ParseError> {
-            let live = resolve(slot);
-            if let Some(&node) = plane_node_at.get(&live) {
+        let snap = |canonical: usize| -> Result<Option<usize>, ParseError> {
+            if let Some(&node) = plane_node_at.get(&canonical) {
                 // A named contact area attaches to the patch's own tie node,
                 // not to whatever cell centre happens to be nearest: the two
                 // differ whenever the rectangle is not centred on a cell.
@@ -4507,7 +4487,7 @@ impl DeckBuilder {
                         .0,
                 ));
             }
-            let position = live_position(live, &positions, &compaction);
+            let position = positions[canonical];
             for (spec, centres) in &plane_meshes {
                 if spec.plane.contains(position, 0.0) {
                     return Ok(Some(
@@ -4524,10 +4504,11 @@ impl DeckBuilder {
             Ok(None)
         };
 
-        // One endpoint: the plane node it snapped to (final id), or the live
-        // declared slot it stays on (id assigned below).
+        // One endpoint: the plane node it snapped to (final id), or the
+        // canonical declared slot it stays on (id assigned below).
         let endpoint = |slot: usize| -> Result<(Option<usize>, usize), ParseError> {
-            Ok((snap(slot)?, resolve(slot)))
+            let canonical = resolve(slot);
+            Ok((snap(canonical)?, canonical))
         };
         type End = (Option<usize>, usize);
         let segment_ends: Vec<(End, End, &SegmentSpec)> = segment_defs
@@ -4554,14 +4535,11 @@ impl DeckBuilder {
             mark(a, &mut used);
             mark(b, &mut used);
         }
-        let mut live_to_id = vec![usize::MAX; positions.len()];
+        let mut slot_to_id = vec![usize::MAX; positions.len()];
         let mut next_id = geometry.nodes().len();
         for (slot, &position) in positions.iter().enumerate() {
-            let Some(live) = compaction[slot] else {
-                continue; // aliased away by .equiv
-            };
-            if !used[live] {
-                continue; // every reference snapped into a plane
+            if !used[slot] {
+                continue; // aliased away by .equiv, unreferenced, or snapped into a plane
             }
             geometry
                 .add_node(Node::new(position[0], position[1], position[2]))
@@ -4569,12 +4547,12 @@ impl DeckBuilder {
                     line: 0,
                     message: error.to_string(),
                 })?;
-            live_to_id[live] = next_id;
+            slot_to_id[slot] = next_id;
             next_id += 1;
         }
 
         let final_id = |endpoint: &(Option<usize>, usize)| -> usize {
-            endpoint.0.unwrap_or(live_to_id[endpoint.1])
+            endpoint.0.unwrap_or(slot_to_id[endpoint.1])
         };
         for (a, b, spec) in &segment_ends {
             let mut def = SegmentDef::new(
@@ -4793,21 +4771,6 @@ fn truncated_coupling(
         .validate(segment_count)
         .map_err(|error| err(couples_line.unwrap_or(0), error.to_string()))?;
     Ok(coupling)
-}
-
-/// The position of the `live`-th surviving slot (the index space `resolve`
-/// produces: aliased-away slots are compacted out, survivors keep order).
-fn live_position(live: usize, positions: &[[f64; 3]], compaction: &[Option<usize>]) -> [f64; 3] {
-    let mut seen = 0usize;
-    for (slot, mapped) in compaction.iter().enumerate() {
-        if mapped.is_some() {
-            if seen == live {
-                return positions[slot];
-            }
-            seen += 1;
-        }
-    }
-    unreachable!("compaction guarantees a live slot for every resolved id")
 }
 
 /// What `ndec=0` reads as under [`ParseOptions::fasthenry_compat`].
@@ -5214,6 +5177,43 @@ e2 n3 n4 w=1e-3 h=1e-3 sigma=1.0
             deck.geometry.segment(1).unwrap().a,
             Node::new(0e0, 0e0, 0e0)
         );
+    }
+
+    #[test]
+    fn surviving_nodes_keep_declaration_order_across_aliases_and_unused_slots() {
+        let deck = parse_ok(
+            "\
+.units m
+n1 x=0 y=0 z=0
+n2 x=5 y=5 z=5
+n3 x=1e-3 y=0 z=0
+n4 x=7 y=7 z=7
+n5 x=2e-3 y=0 z=0
+e1 n5 n3 w=1e-3 h=1e-3 sigma=1.0
+.equiv n5 n1
+e2 n1 n3 w=1e-3 h=1e-3 sigma=1.0
+.external n1 n3
+.freq fmin=1 fmax=1 ndec=1
+.end
+",
+        );
+        assert_eq!(deck.geometry.nodes().len(), 2);
+        assert_eq!(
+            deck.geometry.node(NodeId(0)),
+            Some(&Node::new(1e-3, 0e0, 0e0))
+        );
+        assert_eq!(
+            deck.geometry.node(NodeId(1)),
+            Some(&Node::new(2e-3, 0e0, 0e0))
+        );
+        let ends = |index: usize| {
+            let def = &deck.geometry.segment_defs()[index];
+            (def.a, def.b)
+        };
+        assert_eq!(ends(0), (NodeId(1), NodeId(0)));
+        assert_eq!(ends(1), (NodeId(1), NodeId(0)));
+        assert_eq!(deck.ports[0].positive, NodeId(1));
+        assert_eq!(deck.ports[0].negative, NodeId(0));
     }
 
     #[test]
