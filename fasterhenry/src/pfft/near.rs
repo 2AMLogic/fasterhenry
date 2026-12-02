@@ -20,12 +20,7 @@ use wide::f64x4;
 use super::grid::{Grid, Projection};
 use crate::filament::Filament;
 use crate::inductance::neumann::{separation, Bar};
-use crate::inductance::{evaluate, KernelError, MU0_OVER_4PI};
-
-/// `|cos|` below which two filaments are orthogonal, so that both their
-/// exact partial inductance and its grid approximation vanish. Matches the
-/// kernel's own threshold.
-const ORTHOGONAL_COS: f64 = 1e-14;
+use crate::inductance::{evaluate, KernelError, MU0_OVER_4PI, ORTHOGONAL_COS};
 
 /// Axis-aligned bounding box of a filament's volume.
 fn bounds(bar: &Bar) -> (Vector3<f64>, Vector3<f64>) {
@@ -36,8 +31,8 @@ fn bounds(bar: &Bar) -> (Vector3<f64>, Vector3<f64>) {
     (bar.centre - reach, bar.centre + reach)
 }
 
-/// For each filament `i`, the filaments `j ≥ i` (including `i` itself)
-/// within `radius` of it, ascending.
+/// For each filament `i`, the non-orthogonal filaments `j ≥ i` (including `i`
+/// itself) within `radius` of it, ascending.
 pub(crate) fn near_pairs(filaments: &[Filament], radius: f64) -> Vec<Vec<u32>> {
     let n = filaments.len();
     if n == 0 {
@@ -83,6 +78,7 @@ pub(crate) fn near_pairs(filaments: &[Filament], radius: f64) -> Vec<Vec<u32>> {
     (0..n)
         .into_par_iter()
         .map(|index| {
+            let direction = bars[index].axes[0];
             let (a, b) = &boxes[index];
             let (first, last) = range(&(a - grow), &(b + grow));
             let mut found = Vec::new();
@@ -92,7 +88,14 @@ pub(crate) fn near_pairs(filaments: &[Filament], radius: f64) -> Vec<Vec<u32>> {
                         found.extend(
                             bins[(i * dims[1] + j) * dims[2] + k]
                                 .iter()
-                                .filter(|&&other| other as usize >= index),
+                                .copied()
+                                .filter(|&other| {
+                                    let other = other as usize;
+                                    other == index
+                                        || (other > index
+                                            && direction.dot(&bars[other].axes[0]).abs()
+                                                >= ORTHOGONAL_COS)
+                                }),
                         );
                     }
                 }
@@ -200,17 +203,54 @@ fn points(grid: &Grid, projection: &Projection) -> Vec<([i64; 3], f64)> {
         .collect()
 }
 
+/// Inclusive grid index bounds `(lo, hi)` of a partner projection box.
+type GridBox = ([usize; 3], [usize; 3]);
+
 /// Inclusive grid box spanned by the projections of `partners`.
-fn partner_box(partners: &[usize], projections: &[Projection]) -> ([usize; 3], [usize; 3]) {
+fn partner_box(partners: &[u32], projections: &[Projection]) -> GridBox {
     let mut lo = [usize::MAX; 3];
     let mut hi = [0usize; 3];
     for &j in partners {
+        let p = &projections[j as usize];
         for axis in 0..3 {
-            lo[axis] = lo[axis].min(projections[j].lo[axis]);
-            hi[axis] = hi[axis].max(projections[j].hi[axis]);
+            lo[axis] = lo[axis].min(p.lo[axis]);
+            hi[axis] = hi[axis].max(p.hi[axis]);
         }
     }
     (lo, hi)
+}
+
+/// Each row's partner projection box `(lo, hi)` (unused for empty rows) and the
+/// [`KernelTable`] sized to cover every grid offset between a filament's
+/// projection and its partners' box.
+fn partner_boxes_and_table(
+    projections: &[Projection],
+    pairs: &[Vec<u32>],
+    spacing: f64,
+) -> (Vec<GridBox>, KernelTable) {
+    let boxes: Vec<GridBox> = pairs
+        .par_iter()
+        .map(|partners| {
+            if partners.is_empty() {
+                ([0; 3], [0; 3])
+            } else {
+                partner_box(partners, projections)
+            }
+        })
+        .collect();
+    // Every grid offset the precorrection evaluates lies between a point of
+    // a filament's projection and a point of its partners' box.
+    let reach = boxes
+        .par_iter()
+        .enumerate()
+        .filter(|&(i, _)| !pairs[i].is_empty())
+        .map(|(i, &(lo, hi))| {
+            let own = &projections[i];
+            [0, 1, 2].map(|a| (hi[a] - own.lo[a].min(hi[a])).max(own.hi[a] - lo[a].min(own.hi[a])))
+        })
+        .reduce(|| [0; 3], |a, b| [0, 1, 2].map(|k| a[k].max(b[k])));
+    let table = KernelTable::new(reach, spacing);
+    (boxes, table)
 }
 
 /// Computes the precorrected near-field matrix.
@@ -221,35 +261,11 @@ pub(crate) fn precorrect(
     near: &[Vec<u32>],
 ) -> Result<NearField, KernelError> {
     let n = filaments.len();
-    // Partners j ≥ i that are not orthogonal to i: both their exact partial
-    // inductance and its grid approximation vanish otherwise.
-    let partners: Vec<Vec<usize>> = (0..n)
-        .into_par_iter()
-        .map(|i| {
-            let direction = filaments[i].direction();
-            near[i]
-                .iter()
-                .map(|&j| j as usize)
-                .filter(|&j| direction.dot(&filaments[j].direction()).abs() >= ORTHOGONAL_COS)
-                .collect()
-        })
-        .collect();
-    // Every grid offset the precorrection evaluates lies between a point of
-    // a filament's projection and a point of its partners' box.
-    let reach = (0..n)
-        .into_par_iter()
-        .filter(|&i| !partners[i].is_empty())
-        .map(|i| {
-            let (lo, hi) = partner_box(&partners[i], projections);
-            let own = &projections[i];
-            [0, 1, 2].map(|a| (hi[a] - own.lo[a].min(hi[a])).max(own.hi[a] - lo[a].min(own.hi[a])))
-        })
-        .reduce(|| [0; 3], |a, b| [0, 1, 2].map(|k| a[k].max(b[k])));
-    let table = KernelTable::new(reach, grid.spacing);
+    let (boxes, table) = partner_boxes_and_table(projections, near, grid.spacing);
 
     let upper: Vec<Vec<(u32, f64)>> = (0..n)
         .into_par_iter()
-        .map(|i| row(i, filaments, grid, projections, &partners[i], &table))
+        .map(|i| row(i, filaments, grid, projections, &near[i], boxes[i], &table))
         .collect::<Result<_, _>>()?;
     // Mirror the upper triangle into full rows.
     let mut counts = vec![0usize; n];
@@ -296,22 +312,24 @@ fn row(
     filaments: &[Filament],
     grid: &Grid,
     projections: &[Projection],
-    partners: &[usize],
+    partners: &[u32],
+    box_bounds: GridBox,
     table: &KernelTable,
 ) -> Result<Vec<(u32, f64)>, KernelError> {
     if partners.is_empty() {
         return Ok(Vec::new());
     }
     let fi = &filaments[i];
-    let grid_values = grid_interactions(i, partners, grid, projections, table);
+    let grid_values = grid_interactions(i, partners, box_bounds, grid, projections, table);
     partners
         .iter()
         .zip(grid_values)
         .map(|(&j, approx)| {
-            let fj = &filaments[j];
-            let exact = evaluate(fi, fj, true).map_err(|e| e.at(i, j))?.value;
+            let j_usize = j as usize;
+            let fj = &filaments[j_usize];
+            let exact = evaluate(fi, fj, true).map_err(|e| e.at(i, j_usize))?.value;
             let cos = fi.direction().dot(&fj.direction());
-            Ok((j as u32, exact - MU0_OVER_4PI * cos * approx))
+            Ok((j, exact - MU0_OVER_4PI * cos * approx))
         })
         .collect()
 }
@@ -322,16 +340,19 @@ fn row(
 /// projections followed by one inner product per partner.
 fn grid_interactions(
     i: usize,
-    partners: &[usize],
+    partners: &[u32],
+    (lo, hi): GridBox,
     grid: &Grid,
     projections: &[Projection],
     table: &KernelTable,
 ) -> Vec<f64> {
     let source = points(grid, &projections[i]);
-    let (lo, hi) = partner_box(partners, projections);
     let box_dims = [0, 1, 2].map(|a| hi[a] - lo[a] + 1);
     let box_len: usize = box_dims.iter().product();
-    let partner_entries: usize = partners.iter().map(|&j| projections[j].entries.len()).sum();
+    let partner_entries: usize = partners
+        .iter()
+        .map(|&j| projections[j as usize].entries.len())
+        .sum();
     let direct_cost = source.len() * partner_entries;
     let box_cost = source.len() * box_len + partner_entries;
 
@@ -339,7 +360,7 @@ fn grid_interactions(
         return partners
             .iter()
             .map(|&j| {
-                points(grid, &projections[j])
+                points(grid, &projections[j as usize])
                     .iter()
                     .map(|&(h, wh)| {
                         let potential: f64 = source
@@ -387,7 +408,7 @@ fn grid_interactions(
     partners
         .iter()
         .map(|&j| {
-            projections[j]
+            projections[j as usize]
                 .entries
                 .iter()
                 .map(|&(h, wh)| {
@@ -490,31 +511,7 @@ mod profile {
 
         // From here on, mirrors `precorrect` step by step.
         let t = Instant::now();
-        let partners: Vec<Vec<usize>> = (0..n)
-            .into_par_iter()
-            .map(|i| {
-                let direction = filaments[i].direction();
-                pairs[i]
-                    .iter()
-                    .map(|&j| j as usize)
-                    .filter(|&j| direction.dot(&filaments[j].direction()).abs() >= ORTHOGONAL_COS)
-                    .collect()
-            })
-            .collect();
-        let partner_filter_time = t.elapsed();
-
-        let t = Instant::now();
-        let reach = (0..n)
-            .into_par_iter()
-            .filter(|&i| !partners[i].is_empty())
-            .map(|i| {
-                let (lo, hi) = partner_box(&partners[i], &projections);
-                let own = &projections[i];
-                [0, 1, 2]
-                    .map(|a| (hi[a] - own.lo[a].min(hi[a])).max(own.hi[a] - lo[a].min(own.hi[a])))
-            })
-            .reduce(|| [0; 3], |a, b| [0, 1, 2].map(|k| a[k].max(b[k])));
-        let table = KernelTable::new(reach, grid.spacing);
+        let (boxes, table) = partner_boxes_and_table(&projections, &pairs, grid.spacing);
         let reach_table_time = t.elapsed();
 
         // Size of `table` versus each row's own local box (its span, not the
@@ -525,9 +522,9 @@ mod profile {
         // documentation).
         let mut box_lens: Vec<usize> = (0..n)
             .into_par_iter()
-            .filter(|&i| !partners[i].is_empty())
+            .filter(|&i| !pairs[i].is_empty())
             .map(|i| {
-                let (lo, hi) = partner_box(&partners[i], &projections);
+                let (lo, hi) = boxes[i];
                 [0, 1, 2].map(|a| hi[a] - lo[a] + 1).iter().product()
             })
             .collect();
@@ -553,19 +550,20 @@ mod profile {
         let t = Instant::now();
         let (grid_ns, kernel_ns, checksum) = (0..n)
             .into_par_iter()
-            .filter(|&i| !partners[i].is_empty())
+            .filter(|&i| !pairs[i].is_empty())
             .fold(
                 || (0u64, 0u64, 0.0f64),
                 |(g, k, sum), i| {
                     let tg = Instant::now();
-                    let approx = grid_interactions(i, &partners[i], &grid, &projections, &table);
+                    let approx =
+                        grid_interactions(i, &pairs[i], boxes[i], &grid, &projections, &table);
                     let g = g + tg.elapsed().as_nanos() as u64;
 
                     let fi = &filaments[i];
                     let tk = Instant::now();
                     let mut exact_sum = 0.0;
-                    for &j in &partners[i] {
-                        let fj = &filaments[j];
+                    for &j in &pairs[i] {
+                        let fj = &filaments[j as usize];
                         exact_sum += evaluate(fi, fj, true).expect("evaluable pair").value;
                     }
                     let k = k + tk.elapsed().as_nanos() as u64;
@@ -582,7 +580,7 @@ mod profile {
         let fft_planning_time = t.elapsed();
 
         // Cross-check: the real, unmodified `precorrect` call, for comparison
-        // against partner_filter + reach_table + row_loop above.
+        // against reach_table + row_loop above.
         let t = Instant::now();
         let near = precorrect(&filaments, &grid, &projections, &pairs).expect("precorrects");
         let real_precorrect_time = t.elapsed();
@@ -606,7 +604,6 @@ mod profile {
         eprintln!("  projection (grid::project_all)   {projection_time:>10.2?}");
         eprintln!("  near-pair search (near_pairs)     {near_pair_time:>10.2?}");
         eprintln!("  precorrection, of which:");
-        eprintln!("    partner (orthogonality) filter  {partner_filter_time:>10.2?}");
         eprintln!("    reach + kernel table build       {reach_table_time:>10.2?}");
         eprintln!("    row loop, wall time              {row_loop_wall_time:>10.2?}");
         eprintln!("      grid precorrection, core-time   {grid_core_time:>10.2?}");
@@ -617,5 +614,67 @@ mod profile {
             bbox_time + projection_time + near_pair_time + real_precorrect_time + fft_planning_time;
         eprintln!("  measured total (excl. final CSR arrays in PfftOperator::new) {measured_total:>10.2?}");
         eprintln!("  checksum (ignore): {checksum:e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::{Node, Segment};
+
+    fn filament(a: [f64; 3], b: [f64; 3]) -> Filament {
+        Filament::new(&Segment::new(
+            Node::from(a),
+            Node::from(b),
+            1e-4,
+            1e-4,
+            cloud_draws::COPPER,
+        ))
+        .expect("valid segment")
+    }
+
+    #[test]
+    fn near_pairs_excludes_orthogonal_and_keeps_self_and_non_orthogonal() {
+        let filaments = vec![
+            filament([0.0, 0.0, 0.0], [1e-3, 0.0, 0.0]),  // 0: +x
+            filament([0.0, 0.0, 0.0], [0.0, 1e-3, 0.0]),  // 1: +y (orthogonal to 0, 2, 3)
+            filament([0.0, 0.0, 0.0], [0.0, 0.0, 1e-3]),  // 2: +z (orthogonal to 0, 1, 3, 4)
+            filament([1e-3, 0.0, 0.0], [0.0, 0.0, 0.0]),  // 3: -x (antiparallel to 0)
+            filament([0.0, 0.0, 0.0], [1e-3, 1e-3, 0.0]), // 4: +x+y (45° to 0, 1, 3; orthogonal to 2)
+            filament([1.0, 0.0, 0.0], [1.0 + 1e-3, 0.0, 0.0]), // 5: +x, outside radius
+        ];
+
+        let pairs = near_pairs(&filaments, 1e-2);
+
+        assert_eq!(
+            pairs,
+            vec![
+                vec![0, 3, 4],
+                vec![1, 4],
+                vec![2],
+                vec![3, 4],
+                vec![4],
+                vec![5],
+            ]
+        );
+    }
+
+    #[test]
+    fn near_pairs_cosine_threshold_is_inclusive() {
+        let f_ref = filament([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        let f_below = filament([0.0, 0.0, 0.0], [0.5 * ORTHOGONAL_COS, 1.0, 0.0]);
+        let f_exact = filament([0.0, 0.0, 0.0], [ORTHOGONAL_COS, 1.0, 0.0]);
+        let f_above = filament([0.0, 0.0, 0.0], [2.0 * ORTHOGONAL_COS, 1.0, 0.0]);
+
+        assert!(f_ref.direction().dot(&f_below.direction()).abs() < ORTHOGONAL_COS);
+        assert_eq!(
+            f_ref.direction().dot(&f_exact.direction()).abs(),
+            ORTHOGONAL_COS
+        );
+        assert!(f_ref.direction().dot(&f_above.direction()).abs() > ORTHOGONAL_COS);
+
+        let pairs = near_pairs(&[f_ref, f_below, f_exact, f_above], 1.0);
+
+        assert_eq!(pairs[0], vec![0, 2, 3]);
     }
 }
