@@ -244,12 +244,10 @@ fn evaluate_batch<T: Clone + Default + Send>(
 ///
 /// As [`mutual_batch`].
 pub fn partial_inductance_matrix(filaments: &[Filament]) -> Result<DMatrix<f64>, KernelError> {
-    let upper = evaluate_upper(filaments, |m| m.value)?;
-    let n = filaments.len();
-    Ok(DMatrix::from_fn(n, n, |i, j| {
-        let (lo, hi) = (i.min(j), i.max(j));
-        upper[lo][hi - lo]
-    }))
+    build_symmetric(filaments.len(), |i, j| {
+        evaluate(&filaments[i], &filaments[j], true).map(|m| (m.value, true))
+    })
+    .map(|batch| batch.values)
 }
 
 /// [`partial_inductance_matrix`] with a report of reduced-accuracy entries.
@@ -263,27 +261,8 @@ pub fn partial_inductance_matrix(filaments: &[Filament]) -> Result<DMatrix<f64>,
 pub fn partial_inductance_matrix_detailed(
     filaments: &[Filament],
 ) -> Result<MutualBatch, KernelError> {
-    let upper = evaluate_upper(filaments, |m| (m.value, m.resolved))?;
-    let n = filaments.len();
-    let mut unresolved_pairs = Vec::new();
-    for (i, row) in upper.iter().enumerate() {
-        for (offset, &(_, resolved)) in row.iter().enumerate() {
-            if !resolved {
-                let j = i + offset;
-                unresolved_pairs.push((i, j));
-                if i != j {
-                    unresolved_pairs.push((j, i));
-                }
-            }
-        }
-    }
-    unresolved_pairs.sort_unstable();
-    Ok(MutualBatch {
-        values: DMatrix::from_fn(n, n, |i, j| {
-            let (lo, hi) = (i.min(j), i.max(j));
-            upper[lo][hi - lo].0
-        }),
-        unresolved_pairs,
+    build_symmetric(filaments.len(), |i, j| {
+        evaluate(&filaments[i], &filaments[j], true).map(|m| (m.value, m.resolved))
     })
 }
 
@@ -331,42 +310,62 @@ pub fn partial_inductance_matrix_masked_with<K>(
 where
     K: Fn(&Filament, &Filament) -> Result<f64, KernelError> + Sync,
 {
-    let n = filaments.len();
-    let upper: Vec<Vec<f64>> = (0..n)
-        .into_par_iter()
-        .map(|i| {
-            (i..n)
-                .map(|j| {
-                    if mask.keeps(i, j) {
-                        kernel(&filaments[i], &filaments[j]).map_err(|e| e.at(i, j))
-                    } else {
-                        Ok(0.0)
-                    }
-                })
-                .collect()
-        })
-        .collect::<Result<_, KernelError>>()?;
-    Ok(DMatrix::from_fn(n, n, |i, j| {
-        let (lo, hi) = (i.min(j), i.max(j));
-        upper[lo][hi - lo]
-    }))
+    build_symmetric(filaments.len(), |i, j| {
+        if mask.keeps(i, j) {
+            kernel(&filaments[i], &filaments[j]).map(|value| (value, true))
+        } else {
+            Ok((0.0, true))
+        }
+    })
+    .map(|batch| batch.values)
 }
 
-fn evaluate_upper<T: Send>(
-    filaments: &[Filament],
-    select: impl Fn(Mutual) -> T + Sync,
-) -> Result<Vec<Vec<T>>, KernelError> {
-    let n = filaments.len();
-    (0..n)
-        .into_par_iter()
-        .map(|i| {
-            (i..n)
-                .map(|j| {
-                    evaluate(&filaments[i], &filaments[j], true)
-                        .map(&select)
-                        .map_err(|e| e.at(i, j))
-                })
-                .collect()
+fn build_symmetric(
+    n: usize,
+    eval_pair: impl Fn(usize, usize) -> Result<(f64, bool), KernelError> + Sync,
+) -> Result<MutualBatch, KernelError> {
+    if n == 0 {
+        return Ok(MutualBatch {
+            values: DMatrix::zeros(0, 0),
+            unresolved_pairs: Vec::new(),
+        });
+    }
+    let mut data = vec![0.0; n * n];
+    // Collect one result per row in index order so concurrent errors select the
+    // first failing pair in row-major order of the upper triangle.
+    let rows: Vec<Result<Vec<(usize, usize)>, KernelError>> = data
+        .par_chunks_mut(n)
+        .enumerate()
+        .map(|(i, row)| {
+            let mut unresolved = Vec::new();
+            for (offset, slot) in row[i..].iter_mut().enumerate() {
+                let j = i + offset;
+                let (value, resolved) = eval_pair(i, j).map_err(|e| e.at(i, j))?;
+                *slot = value;
+                if !resolved {
+                    unresolved.push((i, j));
+                    if i != j {
+                        unresolved.push((j, i));
+                    }
+                }
+            }
+            Ok(unresolved)
         })
-        .collect()
+        .collect();
+    let mut unresolved_pairs = Vec::new();
+    for row in rows {
+        unresolved_pairs.extend(row?);
+    }
+    unresolved_pairs.sort_unstable();
+    // Mirror the upper triangle into the lower triangle in place; a symmetric
+    // matrix has identical row-major and column-major storage.
+    for i in 0..n {
+        for j in (i + 1)..n {
+            data[j * n + i] = data[i * n + j];
+        }
+    }
+    Ok(MutualBatch {
+        values: DMatrix::from_vec(n, n, data),
+        unresolved_pairs,
+    })
 }
