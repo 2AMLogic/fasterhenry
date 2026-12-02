@@ -20,7 +20,9 @@
 //! `fasterhenry/src/pfft/cloud_draws.rs`, which this file includes
 //! inward (issue #372).
 
-use fasterhenry::{Filament, Geometry, Node, Port, Segment, SegmentDef};
+use fasterhenry::{
+    Counts, Filament, Geometry, GmresParams, IterativeSystem, Node, Port, Segment, SegmentDef,
+};
 
 // The random-filament draw sequence (LCG, density rule, bar geometry) is
 // published source shared with the library's `#[cfg(test)]` `profile`
@@ -124,6 +126,41 @@ pub fn meander(bars: usize) -> (Geometry, Port) {
         add(&mut geometry, &mut previous, x, y + PITCH);
     }
     (geometry, Port::new(first, previous))
+}
+
+/// Filament count [`meander`] produces for a given bar count, at
+/// [`SUBDIVISION_NW`] × [`SUBDIVISION_NH`]: its `bars·(bars + 1)` segments
+/// times the cross-section subdivision.
+pub const fn meander_filament_count(bars: usize) -> usize {
+    bars * (bars + 1) * SUBDIVISION_NW * SUBDIVISION_NH
+}
+
+/// Internal (source-free) loops of [`meander`]: `nw·nh − 1` bundle loops per
+/// segment (three at 2 × 2) and no closed conductor rings.
+pub const fn meander_internal_loops(bars: usize) -> usize {
+    bars * (bars + 1) * (SUBDIVISION_NW * SUBDIVISION_NH - 1)
+}
+
+/// Bytes the dense path must hold at its peak for a problem of
+/// [`Counts`]: the `n × n` real partial-inductance matrix `L` (`8n²`), plus
+/// the complex `m × m` internal-loop block and the copy `lu_solve`
+/// factorizes (`16m²` twice).
+pub const fn dense_model_bytes(counts: Counts) -> usize {
+    let n = counts.filaments;
+    let m = counts.internal_meshes;
+    8 * n * n + 2 * 16 * m * m
+}
+
+/// Bytes the iterative path must hold at its peak for an assembled
+/// [`IterativeSystem`]: the pFFT operator itself (`PfftStats::memory_bytes`),
+/// GMRES's `restart + 1` Krylov vectors of complex internal-loop currents,
+/// and the transient FFT work buffers one product needs.
+pub fn iterative_model_bytes(system: &IterativeSystem) -> usize {
+    let counts = system.counts();
+    let stats = system.operator_stats();
+    let fft_points: usize = stats.fft_dims.iter().product();
+    let krylov = (GmresParams::default().restart + 1) * counts.internal_meshes * 16;
+    stats.memory_bytes + krylov + 4 * fft_points * 16
 }
 
 /// Upper bound on the filament count to sweep, from the
