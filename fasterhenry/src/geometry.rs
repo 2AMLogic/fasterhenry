@@ -190,7 +190,7 @@ impl Segment {
 
     /// Centreline length, `|b − a|`.
     pub fn length(&self) -> f64 {
-        (self.b.position() - self.a.position()).norm()
+        scale_invariant_norm(self.b.position() - self.a.position())
     }
 
     /// Midpoint of the centreline.
@@ -684,6 +684,7 @@ mod tests {
         );
         let basis = huge_span.basis().expect("large-but-finite span is valid");
         assert_vec_close(basis.length, [1.0, 0.0, 0.0]);
+        assert_eq!(huge_span.length(), 1e200);
 
         // Endpoints so close that the naive span's norm underflows to exactly
         // zero (1e-200^2 underflows below the smallest subnormal f64), even
@@ -697,6 +698,7 @@ mod tests {
         );
         let basis = tiny_span.basis().expect("nonzero-but-tiny span is valid");
         assert_vec_close(basis.length, [1.0, 0.0, 0.0]);
+        assert_eq!(tiny_span.length(), 1e-200);
 
         // An explicit width direction with an extreme-magnitude component:
         // a perfectly good perpendicular direction whose naive norm overflows.
