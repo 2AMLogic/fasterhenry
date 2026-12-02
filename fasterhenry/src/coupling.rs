@@ -245,14 +245,20 @@ impl Coupling {
     }
 
     /// Checks the coupling against a geometry of `segment_count` segments:
-    /// no more tags than segments, and every declared name in use.
+    /// no more tags than segments, and every declared name in use. Under
+    /// [`all_pairs`](Self::all_pairs) the group names are never consulted,
+    /// so only the tag count applies.
     ///
     /// # Errors
     ///
     /// [`CouplingError::SegmentCountMismatch`] or
     /// [`CouplingError::UnknownGroup`].
     pub fn validate(&self, segment_count: usize) -> Result<(), CouplingError> {
-        self.resolve(segment_count).map(drop)
+        if self.is_all_pairs() {
+            self.check_segment_count(segment_count)
+        } else {
+            self.resolve(segment_count).map(drop)
+        }
     }
 
     /// The filament-level mask for a geometry whose segments were cut into
@@ -280,7 +286,7 @@ impl Coupling {
     /// A group's extent is the diagonal of the axis-aligned bounding box of
     /// its segments' end points; the separation is the gap between the two
     /// boxes, zero when they overlap. Empty under
-    /// [`all_pairs`](Self::all_pairs).
+    /// [`all_pairs`](Self::all_pairs), which resolves no groups.
     ///
     /// # Errors
     ///
@@ -289,10 +295,11 @@ impl Coupling {
         &self,
         geometry: &Geometry,
     ) -> Result<Vec<TruncationWarning>, CouplingError> {
-        let resolved = self.resolve(geometry.segment_count())?;
         if self.is_all_pairs() {
+            self.check_segment_count(geometry.segment_count())?;
             return Ok(Vec::new());
         }
+        let resolved = self.resolve(geometry.segment_count())?;
         let mut boxes = vec![BoundingBox::EMPTY; resolved.names.len()];
         for (index, segment) in geometry.segments().enumerate() {
             let box_ = &mut boxes[resolved.of_segment[index]];
@@ -324,12 +331,7 @@ impl Coupling {
     /// Group indices per segment, the names in index order, and the coupled
     /// table.
     fn resolve(&self, segment_count: usize) -> Result<Resolved, CouplingError> {
-        if self.segment_groups.len() > segment_count {
-            return Err(CouplingError::SegmentCountMismatch {
-                expected: segment_count,
-                got: self.segment_groups.len(),
-            });
-        }
+        self.check_segment_count(segment_count)?;
         let mut indices: HashMap<&str, usize> = HashMap::new();
         let mut names: Vec<String> = Vec::new();
         let mut of_segment = Vec::with_capacity(segment_count);
@@ -369,6 +371,20 @@ impl Coupling {
             names,
             couples,
         })
+    }
+
+    /// The one check an [`all_pairs`](Self::all_pairs) coupling needs: with
+    /// no declared pairs there is no name to look up and nothing to be
+    /// non-transitive, so only the tag count can be wrong — and resolving
+    /// would build a groups-squared table only to drop it.
+    fn check_segment_count(&self, segment_count: usize) -> Result<(), CouplingError> {
+        if self.segment_groups.len() > segment_count {
+            return Err(CouplingError::SegmentCountMismatch {
+                expected: segment_count,
+                got: self.segment_groups.len(),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -520,6 +536,73 @@ mod tests {
 
         let mask = coupling.pair_mask(&[2, 3]).unwrap();
         assert_eq!(mask.kept_pairs(), mask.total_pairs());
+    }
+
+    /// An all-pairs coupling never consults its group names, so the tag
+    /// count is its whole contract: valid tagged and untagged couplings
+    /// validate and warn nothing, and excess tags fail both public methods
+    /// with the same error.
+    #[test]
+    fn all_pairs_checks_the_tag_count_and_nothing_else() {
+        let tagged = Coupling {
+            segment_groups: groups(&["a", "b"]),
+            couples: None,
+        };
+        // How such a coupling arises: a document with tags and no pairs.
+        let from_json: Coupling =
+            serde_json::from_str(r#"{"segment_groups": ["a", "b"]}"#).unwrap();
+        assert_eq!(from_json, tagged);
+        assert!(tagged.is_all_pairs());
+        assert_eq!(tagged.validate(2), Ok(()));
+        // Fewer tags than segments: the rest sit in the default group.
+        assert_eq!(tagged.validate(5), Ok(()));
+        assert!(tagged
+            .truncation_warnings(&two_traces(0.01))
+            .unwrap()
+            .is_empty());
+
+        let untagged = Coupling::all_pairs();
+        assert_eq!(untagged.validate(0), Ok(()));
+        assert_eq!(untagged.validate(5), Ok(()));
+        assert!(untagged
+            .truncation_warnings(&two_traces(0.01))
+            .unwrap()
+            .is_empty());
+
+        let excess = Coupling {
+            segment_groups: groups(&["a", "b", "c"]),
+            couples: None,
+        };
+        let mismatch = CouplingError::SegmentCountMismatch {
+            expected: 2,
+            got: 3,
+        };
+        assert_eq!(excess.validate(2), Err(mismatch.clone()));
+        assert_eq!(excess.truncation_warnings(&two_traces(0.01)), Err(mismatch));
+    }
+
+    /// An explicitly empty pair list still truncates every cross-group pair,
+    /// so it keeps the full validation and warning path.
+    #[test]
+    fn an_empty_pair_list_still_takes_the_truncation_path() {
+        let coupling = Coupling::truncated(groups(&["a", "b"]));
+        assert!(!coupling.is_all_pairs());
+        assert_eq!(coupling.validate(2), Ok(()));
+        assert_eq!(
+            coupling
+                .truncation_warnings(&two_traces(0.25))
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let excess = Coupling::truncated(groups(&["a", "b", "c"]));
+        let mismatch = CouplingError::SegmentCountMismatch {
+            expected: 2,
+            got: 3,
+        };
+        assert_eq!(excess.validate(2), Err(mismatch.clone()));
+        assert_eq!(excess.truncation_warnings(&two_traces(0.25)), Err(mismatch));
     }
 
     #[test]

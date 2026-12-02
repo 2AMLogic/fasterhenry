@@ -96,6 +96,17 @@ enforces this over every published document.
 
 ### Changed
 
+- `Coupling::validate` and `Coupling::truncation_warnings` no longer resolve
+  groups for a coupling that declares no pairs — `Coupling::all_pairs`, and
+  a JSON document with `segment_groups` but no `couples` (issue #431). Such
+  a coupling ignores its group names, so the only error it can produce is
+  `SegmentCountMismatch`; both methods now check that alone and return. The
+  dense assembly calls the warning path before discretizing, and resolving
+  built a groups-squared coupled table only to drop it, so 1,000 distinct
+  tags cost a million-entry table and a transitivity walk per call — now a
+  length comparison. A coupling that declares pairs, including an explicitly
+  empty list, keeps the full validation and warning path, and
+  `Coupling::pair_mask` is unchanged.
 - JSON problem documents: unknown keys are now rejected **everywhere** in the
   document (issue #365, completing the pass #12 started). `Port` and the four
   discretization payload structs (`Subdivision`, `Grading`, `AxisGrading`,
