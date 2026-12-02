@@ -163,6 +163,42 @@ fn multi_port_excitation_and_single_filament_segments() {
     assert!(max_diff(&sol, &sol2) < 1e-12);
 }
 
+#[test]
+fn conductor_ids_follow_first_segment_order_on_both_paths() {
+    let mut g = Geometry::new();
+    let n: Vec<_> = (0..6)
+        .map(|i| g.add_node(Node::new(i as f64 * 1e-3, 0.0, 0.0)).unwrap())
+        .collect();
+    // Node 0 is isolated. The chain 3–4–5 has the first segment, but the
+    // mesh visits the disconnected bar 1–2 first when scanning nodes.
+    for (a, b) in [(3, 4), (1, 2), (4, 5)] {
+        g.add_segment(SegmentDef::new(n[a], n[b], 1e-4, 1e-4, COPPER))
+            .unwrap();
+    }
+    let ports = [Port::new(n[3], n[5])];
+    let d = Discretization::uniform(2, 1);
+    let dense = MeshSystem::assemble(&g, &ports, &d).unwrap();
+    let iter = IterativeSystem::assemble(&g, &ports, &d, &IterativeParams::default()).unwrap();
+    let excitation = unit_excitation(1);
+    for sol in [
+        dense.currents(0.0, &excitation).unwrap(),
+        iter.currents(0.0, &excitation).unwrap(),
+    ] {
+        assert_eq!(sol.conductors.len(), 2);
+        assert_eq!(
+            sol.segments.iter().map(|s| s.conductor).collect::<Vec<_>>(),
+            [0, 1, 0]
+        );
+        assert_eq!(
+            sol.filaments
+                .iter()
+                .map(|f| f.conductor)
+                .collect::<Vec<_>>(),
+            [0, 0, 1, 1, 0, 0]
+        );
+    }
+}
+
 fn rejects_bad_inputs(solve: impl Fn(f64, &[C64]) -> Result<CurrentSolution, SolveError>) {
     assert!(matches!(
         solve(0.0, &[]),

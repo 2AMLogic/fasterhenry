@@ -712,7 +712,7 @@ impl MeshSystem {
         let truncation_warnings = coupling.truncation_warnings(geometry)?;
         let (filaments, per_segment) = discretize_geometry(geometry, discretization)?;
         // Validate the ports before paying for the inductance matrix.
-        let mesh = MeshMatrix::build(geometry, &per_segment, ports)?;
+        let (mesh, layout) = Layout::build_with_mesh(geometry, &per_segment, ports)?;
 
         let resistances: Vec<f64> = filaments.iter().map(filament_resistance).collect();
 
@@ -756,7 +756,7 @@ impl MeshSystem {
             l_ee: block(&l_mesh, 0, 0, internal, internal),
             l_ep: block(&l_mesh, 0, internal, internal, port_count),
             l_pp: block(&l_mesh, internal, internal, port_count, port_count),
-            layout: Layout::new(geometry, &per_segment),
+            layout,
             mesh,
             counts,
             truncation_warnings,
