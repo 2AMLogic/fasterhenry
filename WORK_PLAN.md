@@ -18,12 +18,12 @@ it is waiting on, see the "Blocked and waiting" table in
 direction behind this queue, and it is where operator-owned items are explained.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-01T23:35:56Z (snapshot; compare against live labels)_
+_Generated: 2026-12-02T10:28:35Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#411**: chore(loom): resync installed Loom to v0.20.65 *(held: champion merge-risk hold)*
+- **#418**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -59,13 +59,13 @@ _None._
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#421**: chore(loom): resync installed Loom to v0.20.69
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#411**: chore(loom): resync installed Loom to v0.20.65 *(held: champion merge-risk hold)*
+- **#418**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
 
 ## Proposed
 
@@ -97,7 +97,7 @@ Issues carrying `loom:curated`.
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 0 |
 | Held, no other bucket | 5 |
-| PRs awaiting review | 0 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 1 |
 | Curated | 4 |
 | Architect / Hermit proposals | 3 |
