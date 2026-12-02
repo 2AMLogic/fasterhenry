@@ -15,6 +15,7 @@ categories = ["science", "simulation"]
 # tooling). LICENSE and CHANGELOG.md are symlinks to the workspace root; cargo
 # packages the file they point at.
 include = ["src/**/*.rs", "README.md", "LICENSE", "CHANGELOG.md"]
+autobenches = false
 
 [lib]
 # Criterion owns `cargo bench`; the default libtest harness rejects its flags.
