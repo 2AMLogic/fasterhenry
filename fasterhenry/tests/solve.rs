@@ -1016,8 +1016,13 @@ fn repeated_iterative_solves_are_bit_identical() {
 #[test]
 fn filament_count_predicts_what_assembly_produces() {
     let (geometry, ports, per_segment) = coupled_structure();
+    let graded_per_segment = Discretization::PerSegmentGraded(vec![
+        AxisGrading::new(3, 2, 1.5, 1.0);
+        geometry.segment_count()
+    ]);
     let cases = [
         per_segment,
+        graded_per_segment,
         Discretization::uniform(3, 2),
         Discretization::graded(3, 2, 1.5),
         Discretization::skin_depth(1e9, 0.5, 2.0),
@@ -1030,6 +1035,33 @@ fn filament_count_predicts_what_assembly_produces() {
             .filaments;
         assert_eq!(counted, assembled, "{discretization:?}");
     }
+}
+
+#[test]
+fn filament_count_of_an_empty_geometry_is_zero() {
+    let empty = geometry(&[], &[]);
+    for discretization in [
+        Discretization::uniform(3, 2),
+        Discretization::graded(3, 2, 1.5),
+    ] {
+        assert_eq!(discretization.filament_count(&empty).unwrap(), 0);
+    }
+}
+
+#[test]
+fn per_segment_graded_validates_every_grading_before_cutting() {
+    let (geometry, ports, _) = coupled_structure();
+    let mut list = vec![AxisGrading::new(1, 1, 1.0, 1.0); geometry.segment_count()];
+    *list.last_mut().unwrap() = AxisGrading::new(2, 2, 0.0, 1.0);
+    let bad = Discretization::PerSegmentGraded(list);
+    assert!(matches!(
+        bad.filament_count(&geometry),
+        Err(SolveError::InvalidGrading { .. })
+    ));
+    assert!(matches!(
+        MeshSystem::assemble(&geometry, &ports, &bad),
+        Err(SolveError::InvalidGrading { .. })
+    ));
 }
 
 #[test]
