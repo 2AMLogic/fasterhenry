@@ -66,9 +66,19 @@ impl PairMask {
                 table[b * groups + a] = keep;
             }
         }
+        Self::from_symmetric_table(group, groups, table)
+    }
+
+    /// Takes ownership of a symmetric row-major table with a true diagonal.
+    pub(crate) fn from_symmetric_table(
+        group: Vec<usize>,
+        groups: usize,
+        coupled: Vec<bool>,
+    ) -> Self {
+        debug_assert_eq!(coupled.len(), groups * groups);
         Self {
             group,
-            coupled: table,
+            coupled,
             groups,
         }
     }
