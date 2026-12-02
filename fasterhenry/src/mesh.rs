@@ -172,6 +172,15 @@ impl MeshMatrix {
         filaments_per_segment: &[usize],
         ports: &[Port],
     ) -> Result<Self, MeshError> {
+        Self::build_with_components(geometry, filaments_per_segment, ports).map(|(mesh, _)| mesh)
+    }
+
+    /// Also returns the forest's component label for each non-isolated node.
+    pub(crate) fn build_with_components(
+        geometry: &Geometry,
+        filaments_per_segment: &[usize],
+        ports: &[Port],
+    ) -> Result<(Self, Vec<Option<usize>>), MeshError> {
         let defs = geometry.segment_defs();
         if filaments_per_segment.len() != defs.len() {
             return Err(MeshError::SegmentCountMismatch {
@@ -247,11 +256,14 @@ impl MeshMatrix {
                 entry.0 = first_branch[entry.0];
             }
         }
-        Ok(Self {
-            rows,
-            branch_count,
-            internal_count,
-        })
+        Ok((
+            Self {
+                rows,
+                branch_count,
+                internal_count,
+            },
+            forest.component,
+        ))
     }
 
     /// Total number of loops: internal loops plus one per port.

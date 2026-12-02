@@ -160,7 +160,7 @@ impl IterativeSystem {
     ) -> Result<Self, SolveError> {
         let start = Instant::now();
         let (filaments, per_segment) = discretize_geometry(geometry, discretization)?;
-        let mesh = MeshMatrix::build(geometry, &per_segment, ports)?;
+        let (mesh, layout) = Layout::build_with_mesh(geometry, &per_segment, ports)?;
         let resistances: Vec<f64> = filaments.iter().map(filament_resistance).collect();
 
         let operator_start = Instant::now();
@@ -230,7 +230,7 @@ impl IterativeSystem {
             l_pp,
             r_diag,
             l_diag,
-            layout: Layout::new(geometry, &per_segment),
+            layout,
             counts,
             operator_seconds,
             assembly_seconds: start.elapsed().as_secs_f64(),
