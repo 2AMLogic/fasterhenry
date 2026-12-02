@@ -22,9 +22,11 @@
 //! Memory is reported two ways per size:
 //!
 //! * **model** — what the path must hold by construction, and so is
-//!   machine-independent: `8n²` bytes for the dense `L` plus `16m²` for the
-//!   complex internal-loop block it factorizes, against
-//!   `PfftStats::memory_bytes` plus GMRES's `restart + 1` Krylov vectors;
+//!   machine-independent: `8n²` bytes for the dense `L` plus `16m²` twice
+//!   for the complex internal-loop block it factorizes (the block, and the
+//!   copy `lu_solve` factorizes), against `PfftStats::memory_bytes` plus
+//!   GMRES's `restart + 1` Krylov vectors and the transient FFT work
+//!   buffers;
 //! * **peak RSS** — the process high-water mark around each measurement
 //!   (Linux only, read from `/proc/self/status` after resetting the mark
 //!   through `/proc/self/clear_refs`; omitted elsewhere). It is a whole-
@@ -76,61 +78,31 @@ use std::time::{Duration, Instant};
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use fasterhenry::{
-    Discretization, GmresParams, IterativeParams, IterativeSystem, MeshSystem,
-    DENSE_PATH_MAX_FILAMENTS,
+    Discretization, IterativeParams, IterativeSystem, MeshSystem, DENSE_PATH_MAX_FILAMENTS,
 };
 
 #[path = "support.rs"]
 #[allow(dead_code)]
 mod support;
-use support::{max_filaments, meander, SUBDIVISION_NH, SUBDIVISION_NW};
+use support::{
+    dense_model_bytes, iterative_model_bytes, max_filaments, meander, meander_filament_count,
+    SUBDIVISION_NH, SUBDIVISION_NW,
+};
 
-/// Bar counts of [`meander`], whose [`filament_count`] is about 1 000,
-/// 2 500, 5 000, 10 000, 30 000 and 100 000 — the three sizes issue #44 asks
-/// for, with three smaller ones to place the crossover.
+/// Bar counts of [`meander`], whose [`meander_filament_count`] is about
+/// 1 000, 2 500, 5 000, 10 000, 30 000 and 100 000 — the three sizes issue
+/// #44 asks for, with three smaller ones to place the crossover.
 const BARS: [usize; 6] = [15, 24, 34, 49, 86, 157];
 
 /// One representative frequency, as in `benches/solve.rs`: high enough that
 /// `L` is not dropped, low enough that the fixture stays physical.
 const FREQUENCY_HZ: f64 = 1e6;
 
-/// Filaments [`meander`] produces for a bar count, at the bench suite's
-/// 2 × 2 cross-section subdivision.
-const fn filament_count(bars: usize) -> usize {
-    bars * (bars + 1) * SUBDIVISION_NW * SUBDIVISION_NH
-}
-
-/// Internal (source-free) loops of that meander: three bundle loops per
-/// segment at a 2 × 2 subdivision, and no closed conductor rings.
-const fn internal_loops(bars: usize) -> usize {
-    bars * (bars + 1) * (SUBDIVISION_NW * SUBDIVISION_NH - 1)
-}
-
-/// Bytes the dense path must hold at its peak: the `n × n` real
-/// partial-inductance matrix, plus the complex `m × m` internal-loop block
-/// and the copy `lu_solve` factorizes.
-const fn dense_model_bytes(bars: usize) -> usize {
-    let n = filament_count(bars);
-    let m = internal_loops(bars);
-    8 * n * n + 2 * 16 * m * m
-}
-
-/// Bytes the iterative path must hold at its peak: the operator itself, the
-/// transient FFT work buffers one product needs, and GMRES's `restart + 1`
-/// Krylov vectors of complex internal-loop currents — the same terms
-/// `IterativeSystem::sweep` budgets its concurrency against.
-fn iterative_model_bytes(bars: usize, system: &IterativeSystem) -> usize {
-    let stats = system.operator_stats();
-    let fft_points: usize = stats.fft_dims.iter().product();
-    let krylov = (GmresParams::default().restart + 1) * internal_loops(bars) * 16;
-    stats.memory_bytes + krylov + 4 * fft_points * 16
-}
-
 /// Filament counts to sweep, and the cap on the dense arm.
 fn bars_within_budget() -> impl Iterator<Item = usize> {
     let cap = max_filaments();
     BARS.into_iter()
-        .filter(move |&bars| filament_count(bars) <= cap)
+        .filter(move |&bars| meander_filament_count(bars) <= cap)
 }
 
 /// Upper bound on the dense arm, from `FASTERHENRY_BENCH_DENSE_MAX_FILAMENTS`
@@ -147,7 +119,7 @@ fn dense_max_filaments() -> usize {
 
 fn dense_bars() -> impl Iterator<Item = usize> {
     let cap = dense_max_filaments();
-    bars_within_budget().filter(move |&bars| filament_count(bars) <= cap)
+    bars_within_budget().filter(move |&bars| meander_filament_count(bars) <= cap)
 }
 
 /// Resets the process's peak-RSS high-water mark, so the next
@@ -189,7 +161,7 @@ fn report() {
         let (geometry, port) = meander(bars);
         let ports = [port];
         let discretization = Discretization::uniform(SUBDIVISION_NW, SUBDIVISION_NH);
-        let n = filament_count(bars);
+        let n = meander_filament_count(bars);
 
         // The iterative arm runs first at every size: the peak-RSS mark is
         // process-wide, so measuring the memory-hungry path first would let
@@ -203,12 +175,13 @@ fn report() {
             &IterativeParams::default(),
         )
         .expect("iterative");
+        let counts = system.counts();
         let solution = system.solve(FREQUENCY_HZ).expect("iterative solves");
         let iterative_seconds = start.elapsed();
         let iterative_peak = peak_rss_bytes();
         let iterations: usize = solution.gmres.iter().map(|o| o.iterations).sum();
 
-        let (dense_seconds, dense_peak) = if filament_count(bars) <= dense_max_filaments() {
+        let (dense_seconds, dense_peak) = if meander_filament_count(bars) <= dense_max_filaments() {
             reset_peak_rss();
             let start = Instant::now();
             let dense = MeshSystem::assemble(&geometry, &ports, &discretization).expect("dense");
@@ -226,12 +199,12 @@ fn report() {
         };
         eprintln!(
             "  {n:>7} {:>7}  {:>9} {:>10.0} {:>10}  {:>9.2} {:>10.0} {:>10} {iterations:>6}",
-            internal_loops(bars),
+            counts.internal_meshes,
             seconds(dense_seconds),
-            megabytes(dense_model_bytes(bars)),
+            megabytes(dense_model_bytes(counts)),
             peak(dense_peak),
             iterative_seconds.as_secs_f64(),
-            megabytes(iterative_model_bytes(bars, &system)),
+            megabytes(iterative_model_bytes(&system)),
             peak(iterative_peak),
         );
     }
@@ -247,7 +220,7 @@ fn bench_scaling(c: &mut Criterion) {
     for bars in dense_bars() {
         let (geometry, port) = meander(bars);
         let ports = [port];
-        let n = filament_count(bars);
+        let n = meander_filament_count(bars);
         group.throughput(Throughput::Elements(n as u64));
         group.bench_function(BenchmarkId::new("dense", n), |b| {
             b.iter(|| {
@@ -263,7 +236,7 @@ fn bench_scaling(c: &mut Criterion) {
     for bars in bars_within_budget() {
         let (geometry, port) = meander(bars);
         let ports = [port];
-        let n = filament_count(bars);
+        let n = meander_filament_count(bars);
         group.throughput(Throughput::Elements(n as u64));
         group.bench_function(BenchmarkId::new("iterative", n), |b| {
             b.iter(|| {

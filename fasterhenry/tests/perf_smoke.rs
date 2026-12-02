@@ -24,19 +24,25 @@
 
 use std::time::Instant;
 
-use fasterhenry::{solve, Discretization, GmresParams, IterativeParams, IterativeSystem};
+use fasterhenry::{solve, Discretization, IterativeParams, IterativeSystem};
 
 // The fixtures this file times are the ones the benches measure, so both
 // read the single definition in `fasterhenry/benches/support.rs` rather
 // than keeping a copy each: `serpentine` is what `benches/assembly.rs` and
 // `benches/solve.rs` sweep, `meander` what `benches/scaling.rs` sweeps.
+// The meander's filament and loop counts and both paths' model-memory
+// formulas come from there too, so the scaling guard below asserts the
+// very ones that bench reports.
 // `cargo test` compiles each `tests/*.rs` as its own crate, so `#[path]` is
 // the only way to share it; `dead_code` because a test crate uses some of
 // the module, never all of it.
 #[path = "../benches/support.rs"]
 #[allow(dead_code)]
 mod support;
-use support::{meander, serpentine};
+use support::{
+    dense_model_bytes, iterative_model_bytes, meander, meander_filament_count,
+    meander_internal_loops, serpentine, SUBDIVISION_NH, SUBDIVISION_NW,
+};
 
 #[test]
 #[ignore = "release-mode performance smoke; see the module documentation"]
@@ -117,7 +123,7 @@ fn iterative_path_holds_its_scaling_headline() {
         .unwrap_or(120.0);
 
     let (geometry, port) = meander(34);
-    let discretization = Discretization::uniform(2, 2);
+    let discretization = Discretization::uniform(SUBDIVISION_NW, SUBDIVISION_NH);
     let start = Instant::now();
     let system = IterativeSystem::assemble(
         &geometry,
@@ -130,17 +136,8 @@ fn iterative_path_holds_its_scaling_headline() {
     let elapsed = start.elapsed().as_secs_f64();
 
     let counts = system.counts();
-    let stats = system.operator_stats();
-    let fft_points: usize = stats.fft_dims.iter().product();
-    // The terms `IterativeSystem::sweep` budgets against: the operator, the
-    // Krylov basis, and the transient FFT buffers of one product.
-    let iterative_bytes = stats.memory_bytes
-        + (GmresParams::default().restart + 1) * counts.internal_meshes * 16
-        + 4 * fft_points * 16;
-    // The dense path at the same size: `L`, plus the complex internal-loop
-    // block and the copy `lu_solve` factorizes.
-    let dense_bytes = 8 * counts.filaments * counts.filaments
-        + 2 * 16 * counts.internal_meshes * counts.internal_meshes;
+    let iterative_bytes = iterative_model_bytes(&system);
+    let dense_bytes = dense_model_bytes(counts);
     let z = solution.impedance[(0, 0)];
     let iterations: Vec<usize> = solution.gmres.iter().map(|o| o.iterations).collect();
     println!(
@@ -159,8 +156,8 @@ fn iterative_path_holds_its_scaling_headline() {
         z.im,
     );
 
-    assert_eq!(counts.filaments, 4 * 34 * 35);
-    assert_eq!(counts.internal_meshes, 3 * 34 * 35);
+    assert_eq!(counts.filaments, meander_filament_count(34));
+    assert_eq!(counts.internal_meshes, meander_internal_loops(34));
     assert!(z.re > 0.0 && z.im > 0.0, "Z = {z}");
     for (port, outcome) in solution.gmres.iter().enumerate() {
         assert!(outcome.converged, "port {port}: {outcome:?}");
