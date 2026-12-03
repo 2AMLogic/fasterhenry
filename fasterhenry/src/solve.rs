@@ -458,96 +458,41 @@ impl Discretization {
     /// and [`SolveError::Mesh`] for a per-segment discretization of the wrong
     /// length, exactly as assembly would report them.
     pub fn filament_count(&self, geometry: &Geometry) -> Result<usize, SolveError> {
-        Ok(self
-            .resolve(geometry)?
-            .iter()
-            .map(|grid| grid.nw * grid.nh)
-            .sum())
-    }
-
-    fn resolve(&self, geometry: &Geometry) -> Result<Vec<SegmentGrid>, SolveError> {
         let segment_count = geometry.segment_count();
-        match self {
-            Self::Uniform(subdivision) => Ok(vec![SegmentGrid::from(*subdivision); segment_count]),
-            Self::PerSegment(list) if list.len() == segment_count => {
-                Ok(list.iter().copied().map(SegmentGrid::from).collect())
-            }
-            Self::PerSegment(list) => Err(SolveError::Mesh(MeshError::SegmentCountMismatch {
+        self.validate(segment_count)?;
+        if segment_count == 0 {
+            return Ok(0);
+        }
+        Ok(match self {
+            Self::Uniform(s) => segment_count * (s.nw * s.nh),
+            Self::PerSegment(list) => list.iter().map(|s| s.nw * s.nh).sum(),
+            Self::PerSegmentGraded(list) => list.iter().map(|g| g.nw * g.nh).sum(),
+            Self::Graded(g) => segment_count * (g.nw * g.nh),
+            Self::SkinDepth(g) => geometry
+                .segments()
+                .map(|s| g.count_for(s.width, s.sigma) * g.count_for(s.height, s.sigma))
+                .sum(),
+        })
+    }
+
+    /// The upfront checks shared by [`Self::filament_count`] and assembly.
+    fn validate(&self, segment_count: usize) -> Result<(), SolveError> {
+        let mismatch = |got: usize| {
+            SolveError::Mesh(MeshError::SegmentCountMismatch {
                 expected: segment_count,
-                got: list.len(),
-            })),
-            Self::PerSegmentGraded(list) if list.len() == segment_count => list
-                .iter()
-                .map(|grading| {
-                    grading.validate()?;
-                    Ok(SegmentGrid::from(*grading))
-                })
-                .collect(),
-            Self::PerSegmentGraded(list) => {
-                Err(SolveError::Mesh(MeshError::SegmentCountMismatch {
-                    expected: segment_count,
-                    got: list.len(),
-                }))
+                got,
+            })
+        };
+        match self {
+            Self::Uniform(_) => Ok(()),
+            Self::PerSegment(list) if list.len() == segment_count => Ok(()),
+            Self::PerSegment(list) => Err(mismatch(list.len())),
+            Self::PerSegmentGraded(list) if list.len() == segment_count => {
+                list.iter().try_for_each(AxisGrading::validate)
             }
-            Self::Graded(grading) => {
-                grading.validate()?;
-                Ok(vec![SegmentGrid::from(*grading); segment_count])
-            }
-            Self::SkinDepth(grading) => {
-                grading.validate()?;
-                Ok(geometry
-                    .segments()
-                    .map(|segment| SegmentGrid {
-                        nw: grading.count_for(segment.width, segment.sigma),
-                        nh: grading.count_for(segment.height, segment.sigma),
-                        width_ratio: grading.ratio,
-                        height_ratio: grading.ratio,
-                    })
-                    .collect())
-            }
-        }
-    }
-}
-
-/// The grid one segment is actually cut on, once the [`Discretization`] has
-/// been resolved against the geometry.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct SegmentGrid {
-    nw: usize,
-    nh: usize,
-    width_ratio: f64,
-    height_ratio: f64,
-}
-
-impl From<Subdivision> for SegmentGrid {
-    fn from(subdivision: Subdivision) -> Self {
-        Self {
-            nw: subdivision.nw,
-            nh: subdivision.nh,
-            width_ratio: 1.0,
-            height_ratio: 1.0,
-        }
-    }
-}
-
-impl From<Grading> for SegmentGrid {
-    fn from(grading: Grading) -> Self {
-        Self {
-            nw: grading.nw,
-            nh: grading.nh,
-            width_ratio: grading.ratio,
-            height_ratio: grading.ratio,
-        }
-    }
-}
-
-impl From<AxisGrading> for SegmentGrid {
-    fn from(grading: AxisGrading) -> Self {
-        Self {
-            nw: grading.nw,
-            nh: grading.nh,
-            width_ratio: grading.width_ratio,
-            height_ratio: grading.height_ratio,
+            Self::PerSegmentGraded(list) => Err(mismatch(list.len())),
+            Self::Graded(g) => g.validate(),
+            Self::SkinDepth(g) => g.validate(),
         }
     }
 }
@@ -949,20 +894,28 @@ pub(crate) fn discretize_geometry(
     geometry: &Geometry,
     discretization: &Discretization,
 ) -> Result<(Vec<Filament>, Vec<usize>), SolveError> {
-    let grids = discretization.resolve(geometry)?;
+    discretization.validate(geometry.segment_count())?;
     let mut filaments = Vec::new();
-    let mut per_segment = Vec::with_capacity(grids.len());
-    for (index, (segment, grid)) in geometry.segments().zip(&grids).enumerate() {
+    let mut per_segment = Vec::with_capacity(geometry.segment_count());
+    for (index, segment) in geometry.segments().enumerate() {
         let bundle = match discretization {
-            Discretization::Uniform(_) | Discretization::PerSegment(_) => {
-                discretize(&segment, grid.nw, grid.nh)
+            Discretization::Uniform(s) => discretize(&segment, s.nw, s.nh),
+            Discretization::PerSegment(list) => {
+                discretize(&segment, list[index].nw, list[index].nh)
             }
-            _ => discretize_graded_per_axis(
+            Discretization::Graded(g) => {
+                discretize_graded_per_axis(&segment, g.nw, g.nh, g.ratio, g.ratio)
+            }
+            Discretization::PerSegmentGraded(list) => {
+                let g = &list[index];
+                discretize_graded_per_axis(&segment, g.nw, g.nh, g.width_ratio, g.height_ratio)
+            }
+            Discretization::SkinDepth(g) => discretize_graded_per_axis(
                 &segment,
-                grid.nw,
-                grid.nh,
-                grid.width_ratio,
-                grid.height_ratio,
+                g.count_for(segment.width, segment.sigma),
+                g.count_for(segment.height, segment.sigma),
+                g.ratio,
+                g.ratio,
             ),
         }
         .map_err(|source| SolveError::Discretize {
