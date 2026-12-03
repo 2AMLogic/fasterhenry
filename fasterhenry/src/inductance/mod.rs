@@ -81,7 +81,7 @@ pub(crate) const MU0_OVER_4PI: f64 = 1.0e-7;
 /// Largest rounding-error estimate at which the 64-term closed form is used.
 const CLOSED_FORM_MAX_ERROR: f64 = 1e-10;
 /// `|cos ε|` below which two filaments are orthogonal to rounding error.
-const ORTHOGONAL_COS: f64 = 1e-14;
+pub(crate) const ORTHOGONAL_COS: f64 = 1e-14;
 /// Point quadrature is preferred over the aligned-bar methods when it needs
 /// no more than this many kernel evaluations (a few microseconds in SIMD
 /// lanes — about the cost of the 64-term closed form).

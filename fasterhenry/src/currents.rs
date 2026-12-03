@@ -44,7 +44,7 @@ use serde::Serialize;
 
 use crate::filament::Filament;
 use crate::geometry::Geometry;
-use crate::mesh::MeshMatrix;
+use crate::mesh::{MeshError, MeshMatrix, Port};
 
 type C64 = Complex<f64>;
 
@@ -142,30 +142,30 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    pub(crate) fn new(geometry: &Geometry, per_segment: &[usize]) -> Self {
-        let defs = geometry.segment_defs();
-        let mut parent: Vec<usize> = (0..geometry.nodes().len()).collect();
-        fn find(parent: &mut [usize], mut x: usize) -> usize {
-            while parent[x] != x {
-                parent[x] = parent[parent[x]];
-                x = parent[x];
-            }
-            x
-        }
-        for def in defs {
-            let (a, b) = (find(&mut parent, def.a.0), find(&mut parent, def.b.0));
-            if a != b {
-                parent[a] = b;
-            }
-        }
-        let mut roots: Vec<usize> = Vec::new();
-        let conductor_of_segment: Vec<usize> = defs
+    pub(crate) fn build_with_mesh(
+        geometry: &Geometry,
+        per_segment: &[usize],
+        ports: &[Port],
+    ) -> Result<(MeshMatrix, Self), MeshError> {
+        let (mesh, node_component) =
+            MeshMatrix::build_with_components(geometry, per_segment, ports)?;
+        // The forest labels components in node order. Current output numbers
+        // them in the order their first segment appears.
+        let mut conductor_by_component = Vec::new();
+        let mut conductor_count = 0;
+        let conductor_of_segment = geometry
+            .segment_defs()
             .iter()
             .map(|def| {
-                let root = find(&mut parent, def.a.0);
-                roots.iter().position(|&r| r == root).unwrap_or_else(|| {
-                    roots.push(root);
-                    roots.len() - 1
+                let component =
+                    node_component[def.a.0].expect("forest labels every segment endpoint");
+                if component >= conductor_by_component.len() {
+                    conductor_by_component.resize(component + 1, None);
+                }
+                *conductor_by_component[component].get_or_insert_with(|| {
+                    let id = conductor_count;
+                    conductor_count += 1;
+                    id
                 })
             })
             .collect();
@@ -174,11 +174,14 @@ impl Layout {
             .enumerate()
             .flat_map(|(segment, &n)| std::iter::repeat_n(segment, n))
             .collect();
-        Self {
-            segment_of_filament,
-            conductor_of_segment,
-            conductor_count: roots.len(),
-        }
+        Ok((
+            mesh,
+            Self {
+                segment_of_filament,
+                conductor_of_segment,
+                conductor_count,
+            },
+        ))
     }
 }
 

@@ -10,8 +10,8 @@
 use num_complex::Complex;
 
 use fasterhenry::{
-    skin_depth, unit_excitation, CurrentSolution, Discretization, Geometry, IterativeParams,
-    IterativeSystem, MeshSystem, Node, Port, SegmentDef, SolveError,
+    skin_depth, unit_excitation, CurrentSolution, Discretization, Geometry, GmresParams,
+    IterativeParams, IterativeSystem, MeshSystem, Node, Port, SegmentDef, SolveError,
 };
 
 type C64 = Complex<f64>;
@@ -139,6 +139,59 @@ fn power_balance_and_path_agreement_on_a_ring() {
 }
 
 #[test]
+fn complex_dc_excitation_on_a_ring_agrees_across_paths() {
+    let (g, ports) = ring();
+    let d = Discretization::uniform(3, 2);
+    let dense = MeshSystem::assemble(&g, &ports, &d).unwrap();
+    let iter = IterativeSystem::assemble(&g, &ports, &d, &IterativeParams::default()).unwrap();
+    let ex = [C64::new(3.0, -2.0)];
+    let a = dense.currents(0.0, &ex).unwrap();
+    let b = iter.currents(0.0, &ex).unwrap();
+    assert!(a.filaments.iter().all(|f| f.current.im != 0.0));
+    for sol in [&a, &b] {
+        for f in &sol.filaments {
+            let out_of_phase = f.current.im * ex[0].re - f.current.re * ex[0].im;
+            assert!(
+                out_of_phase.abs() < 1e-9 * ex[0].norm_sqr(),
+                "{out_of_phase:e}"
+            );
+        }
+        assert!(sol.power_balance.relative_residual < 1e-7);
+    }
+    assert!(max_diff(&a, &b) < 1e-8, "{}", max_diff(&a, &b));
+}
+
+#[test]
+fn iterative_currents_report_a_gmres_solve_out_of_iterations() {
+    let (g, ports) = ring();
+    let d = Discretization::uniform(3, 2);
+    let starved = IterativeParams {
+        gmres: GmresParams {
+            max_iterations: 1,
+            ..GmresParams::default()
+        },
+        ..IterativeParams::default()
+    };
+    let iter = IterativeSystem::assemble(&g, &ports, &d, &starved).unwrap();
+    for f in [0.0, 1e8] {
+        match iter.currents(f, &unit_excitation(1)) {
+            Err(SolveError::NotConverged {
+                frequency,
+                port,
+                iterations,
+                relative_residual,
+            }) => {
+                assert_eq!(frequency, f);
+                assert_eq!(port, 0);
+                assert_eq!(iterations, 1);
+                assert!(relative_residual > GmresParams::default().tolerance);
+            }
+            other => panic!("expected NotConverged at {f} Hz, got {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn multi_port_excitation_and_single_filament_segments() {
     let mut g = Geometry::new();
     let n: Vec<_> = (0..4)
@@ -161,6 +214,42 @@ fn multi_port_excitation_and_single_filament_segments() {
     let iter = IterativeSystem::assemble(&g, &ports, &d, &IterativeParams::default()).unwrap();
     let sol2 = iter.currents(1e6, &ex).unwrap();
     assert!(max_diff(&sol, &sol2) < 1e-12);
+}
+
+#[test]
+fn conductor_ids_follow_first_segment_order_on_both_paths() {
+    let mut g = Geometry::new();
+    let n: Vec<_> = (0..6)
+        .map(|i| g.add_node(Node::new(i as f64 * 1e-3, 0.0, 0.0)).unwrap())
+        .collect();
+    // Node 0 is isolated. The chain 3–4–5 has the first segment, but the
+    // mesh visits the disconnected bar 1–2 first when scanning nodes.
+    for (a, b) in [(3, 4), (1, 2), (4, 5)] {
+        g.add_segment(SegmentDef::new(n[a], n[b], 1e-4, 1e-4, COPPER))
+            .unwrap();
+    }
+    let ports = [Port::new(n[3], n[5])];
+    let d = Discretization::uniform(2, 1);
+    let dense = MeshSystem::assemble(&g, &ports, &d).unwrap();
+    let iter = IterativeSystem::assemble(&g, &ports, &d, &IterativeParams::default()).unwrap();
+    let excitation = unit_excitation(1);
+    for sol in [
+        dense.currents(0.0, &excitation).unwrap(),
+        iter.currents(0.0, &excitation).unwrap(),
+    ] {
+        assert_eq!(sol.conductors.len(), 2);
+        assert_eq!(
+            sol.segments.iter().map(|s| s.conductor).collect::<Vec<_>>(),
+            [0, 1, 0]
+        );
+        assert_eq!(
+            sol.filaments
+                .iter()
+                .map(|f| f.conductor)
+                .collect::<Vec<_>>(),
+            [0, 0, 1, 1, 0, 0]
+        );
+    }
 }
 
 fn rejects_bad_inputs(solve: impl Fn(f64, &[C64]) -> Result<CurrentSolution, SolveError>) {

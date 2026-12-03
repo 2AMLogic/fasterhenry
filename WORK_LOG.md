@@ -10,8 +10,31 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Entries
 
+### 2026-12-03
+
+- **Issue #449** (closed): Share one column-wise GMRES helper and generic apply_dc in iterative.rs
+- **PR #451**: refactor: dedupe the column-wise GMRES solve in iterative.rs and generalize apply_dc
+- **Issue #448** (closed): Keep pFFT Projection entries in 3-D grid coordinates and remove Grid::point / near::points
+- **PR #452**: refactor(pfft): keep projection entries in 3-D grid coordinates
+
 ### 2026-12-02
 
+- **Issue #446** (closed): Reuse the resolved coupling table for dense assembly warnings and the filament mask
+- **PR #447**: perf: reuse the resolved coupling table in dense assembly
+- **Issue #438** (closed): Filter orthogonal pairs in near_pairs and remove redundant partner/box passes in pfft/near.rs
+- **PR #444**: refactor(pfft): filter orthogonal near pairs and reuse partner boxes
+- **Issue #436** (closed): Deduplicate symmetric partial-inductance matrix builders and drop intermediate Vec<Vec<_>> in batch.rs
+- **PR #443**: refactor(inductance): share in-place symmetric matrix builder
+- **Issue #437** (closed): Reuse mesh connectivity when assigning current-output conductor IDs
+- **PR #440**: perf: reuse mesh components for current-output conductor IDs
+- **Issue #430** (closed): Remove redundant .equiv compaction and O(N) live_position scan in inp.rs
+- **PR #433**: refactor(inp): drop the .equiv compaction table and live_position scan
+- **Issue #431** (closed): Skip group resolution for all-pairs coupling validation and warnings
+- **PR #434**: perf: skip group resolution for all-pairs coupling checks
+- **Issue #426** (closed): Remove the empty support benchmark target from Cargo discovery
+- **PR #427**: chore: disable bench auto-discovery in the fasterhenry package
+- **Issue #424** (closed): Share scaling model-memory and meander-count helpers between benches/scaling.rs and tests/perf_smoke.rs
+- **PR #425**: refactor: share meander counts and memory model via support.rs
 - **PR #417**: chore(site): remove dead source-header/doc_page pipeline and leftover shims
 - **Issue #416** (closed): Remove dead <!-- source: --> / doc_page() pipeline and leftover shims in site/
 - **PR #413**: Bump Repo Skills 0.26.1 -> 0.27.3
@@ -281,10 +304,6 @@ Chronological record of completed work in this repository, maintained by the Gui
 - **Issue #105** (closed): Deck reader: a hole whose xy lies entirely outside the plane's footprint is a silent no-op
 - **Issue #35** (closed): Enable required status checks on main (a stale-green merge landed a failing change that needed a hotfix)
 
-### 2026-09-30
-
-- **Issue #131** (closed): Hygiene: the test suite leaves an untracked Zc.mat at the repo root
-
 ### 2026-10-06
 
 - **PR #163**: Compat: approximate diagonal contact trace by padded bounding box (#157)
@@ -300,9 +319,4 @@ Chronological record of completed work in this repository, maintained by the Gui
 - **PR #138**: Return parse warnings in source-clause order
 - **PR #137**: fix: contacts touching the plane edge no longer fail assembly (#134)
 - **PR #135**: feat(inp): warn when a hole or contact rect lies wholly off its plane
-
-### 2026-09-30
-
-- **PR #89**: chore: update Repo Skills 0.11.17 → 0.14.1
-- **PR #133**: chore: ignore the CLI's default Zc.mat output
 

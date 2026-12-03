@@ -2,6 +2,15 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-09-30
+
+- **Issue #131** (closed): Hygiene: the test suite leaves an untracked Zc.mat at the repo root
+
+### 2026-09-30
+
+- **PR #89**: chore: update Repo Skills 0.11.17 → 0.14.1
+- **PR #133**: chore: ignore the CLI's default Zc.mat output
+
 ### 2026-09-29
 
 - **Issue #124** (closed): Plane mesh: a background-resolution band merges with a finer one and widens it across the axis
