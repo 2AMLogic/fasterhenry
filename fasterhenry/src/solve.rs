@@ -671,19 +671,18 @@ impl MeshSystem {
         let inductance_seconds = inductance_start.elapsed().as_secs_f64();
 
         let branches = filaments.len();
-        let r_mesh = congruence(&mesh, branches, |branch, sign, row| {
-            row[branch] += sign * resistances[branch];
-        });
-        let l_mesh = congruence(&mesh, branches, |branch, sign, row| {
+        let (l_ee, l_ep, l_pp) = congruence(&mesh, branches, |branch, sign, row| {
             // `L` is symmetric: its column `branch` is its row `branch`.
             for (slot, value) in row.iter_mut().zip(inductance.column(branch).iter()) {
                 *slot += sign * value;
             }
         });
         drop(inductance);
+        let (r_ee, r_ep, r_pp) = congruence(&mesh, branches, |branch, sign, row| {
+            row[branch] += sign * resistances[branch];
+        });
 
         let (internal, port_count) = (mesh.internal_count(), mesh.port_count());
-        let block = |m: &DMatrix<f64>, r0, c0, nr, nc| m.view((r0, c0), (nr, nc)).into_owned();
         let counts = Counts {
             nodes: geometry.nodes().len(),
             segments: geometry.segment_count(),
@@ -696,12 +695,12 @@ impl MeshSystem {
             ports: ports.to_vec(),
             filaments,
             resistances,
-            r_ee: block(&r_mesh, 0, 0, internal, internal),
-            r_ep: block(&r_mesh, 0, internal, internal, port_count),
-            r_pp: block(&r_mesh, internal, internal, port_count, port_count),
-            l_ee: block(&l_mesh, 0, 0, internal, internal),
-            l_ep: block(&l_mesh, 0, internal, internal, port_count),
-            l_pp: block(&l_mesh, internal, internal, port_count, port_count),
+            r_ee,
+            r_ep,
+            r_pp,
+            l_ee,
+            l_ep,
+            l_pp,
             layout,
             mesh,
             counts,
@@ -1118,39 +1117,96 @@ fn schur_complement<T: ComplexField + Copy + Send + Sync>(
 }
 
 /// The congruence `M · B · Mᵀ` of a symmetric branch matrix `B` with the loop
-/// basis. `accumulate(branch, sign, row)` must add `sign ·` (row `branch` of
-/// `B`) to `row`.
+/// basis, as its loop partitions `(ee, ep, pp)`: `ee` the internal–internal
+/// block, `ep` the internal–port block with one row per internal loop and one
+/// column per port, and `pp` the port–port block.
+/// `accumulate(branch, sign, row)` must add `sign ·` (row `branch` of `B`) to
+/// `row`.
 ///
-/// Only the upper triangle is computed and then mirrored, so the result is
-/// symmetric to the last bit.
+/// The blocks are built in place, without a full-loop intermediate: row `i`
+/// of `M · B` is formed once per internal loop and serves both `ee` and `ep`.
+/// Only the upper triangle of each square block is computed and then
+/// mirrored, so those blocks are symmetric to the last bit.
 fn congruence(
     mesh: &MeshMatrix,
     branches: usize,
     accumulate: impl Fn(usize, f64, &mut [f64]) + Sync,
-) -> DMatrix<f64> {
-    let loops = mesh.loop_count();
-    if loops == 0 || branches == 0 {
-        return DMatrix::zeros(loops, loops);
+) -> (DMatrix<f64>, DMatrix<f64>, DMatrix<f64>) {
+    let internal = mesh.internal_count();
+    let ports = mesh.port_count();
+    if mesh.loop_count() == 0 || branches == 0 {
+        return (
+            DMatrix::zeros(internal, internal),
+            DMatrix::zeros(internal, ports),
+            DMatrix::zeros(ports, ports),
+        );
     }
     // Row `i` of `M · B`, then its products with rows `j ≥ i` of `M`.
-    let mut upper = vec![0.0; loops * loops];
-    upper.par_chunks_mut(loops).enumerate().for_each_init(
-        || vec![0.0; branches],
-        |product, (i, out)| {
+    let dot = |product: &[f64], row: &[(usize, f64)]| -> f64 {
+        row.iter()
+            .map(|&(branch, sign)| sign * product[branch])
+            .sum()
+    };
+    let mut ee = vec![0.0; internal * internal];
+    let mut ep = vec![0.0; internal * ports];
+    let mut pp = vec![0.0; ports * ports];
+    let init = || vec![0.0; branches];
+    if internal > 0 {
+        let fill = |product: &mut [f64], i: usize, ee_row: &mut [f64], ep_row: &mut [f64]| {
             product.fill(0.0);
             for &(branch, sign) in mesh.row(i) {
                 accumulate(branch, sign, product);
             }
-            for (j, slot) in out.iter_mut().enumerate().skip(i) {
-                *slot = mesh
-                    .row(j)
-                    .iter()
-                    .map(|&(branch, sign)| sign * product[branch])
-                    .sum();
+            for (j, slot) in ee_row.iter_mut().enumerate().skip(i) {
+                *slot = dot(product, mesh.row(j));
             }
-        },
-    );
-    DMatrix::from_fn(loops, loops, |i, j| upper[i.min(j) * loops + i.max(j)])
+            for (p, slot) in ep_row.iter_mut().enumerate() {
+                *slot = dot(product, mesh.row(internal + p));
+            }
+        };
+        if ports > 0 {
+            ee.par_chunks_mut(internal)
+                .zip(ep.par_chunks_mut(ports))
+                .enumerate()
+                .for_each_init(init, |product, (i, (ee_row, ep_row))| {
+                    fill(product, i, ee_row, ep_row)
+                });
+        } else {
+            ee.par_chunks_mut(internal)
+                .enumerate()
+                .for_each_init(init, |product, (i, ee_row)| {
+                    fill(product, i, ee_row, &mut [])
+                });
+        }
+    }
+    if ports > 0 {
+        pp.par_chunks_mut(ports)
+            .enumerate()
+            .for_each_init(init, |product, (p, out)| {
+                product.fill(0.0);
+                for &(branch, sign) in mesh.row(internal + p) {
+                    accumulate(branch, sign, product);
+                }
+                for (q, slot) in out.iter_mut().enumerate().skip(p) {
+                    *slot = dot(product, mesh.row(internal + q));
+                }
+            });
+    }
+    for (buf, n) in [(&mut ee, internal), (&mut pp, ports)] {
+        // Mirror the upper triangle into the lower triangle in place; a
+        // symmetric matrix has identical row-major and column-major storage,
+        // so `from_vec` can take the buffer over.
+        for i in 0..n {
+            for j in (i + 1)..n {
+                buf[j * n + i] = buf[i * n + j];
+            }
+        }
+    }
+    (
+        DMatrix::from_vec(internal, internal, ee),
+        DMatrix::from_row_slice(internal, ports, &ep),
+        DMatrix::from_vec(ports, ports, pp),
+    )
 }
 
 #[cfg(test)]
@@ -1233,5 +1289,247 @@ mod bridge_tests {
             z[(0, 0)].re,
             parallel
         );
+    }
+}
+
+#[cfg(test)]
+mod congruence_tests {
+    use super::*;
+    use crate::geometry::{Node, NodeId, SegmentDef};
+
+    const COPPER: f64 = 5.8e7;
+
+    /// The 1 mm square ring 0-1-2-3-0.
+    fn ring() -> (Geometry, [NodeId; 4]) {
+        let mut g = Geometry::new();
+        let nodes = [
+            g.add_node(Node::from([0.0, 0.0, 0.0])).unwrap(),
+            g.add_node(Node::from([1e-3, 0.0, 0.0])).unwrap(),
+            g.add_node(Node::from([1e-3, 1e-3, 0.0])).unwrap(),
+            g.add_node(Node::from([0.0, 1e-3, 0.0])).unwrap(),
+        ];
+        for (a, b) in [(0, 1), (1, 2), (2, 3), (0, 3)] {
+            g.add_segment(SegmentDef::new(nodes[a], nodes[b], 1e-4, 1e-4, COPPER))
+                .unwrap();
+        }
+        (g, nodes)
+    }
+
+    /// Ports across the ring's diagonal and across one corner, so the two
+    /// port loops differ.
+    fn ports(nodes: [NodeId; 4]) -> Vec<Port> {
+        vec![Port::new(nodes[0], nodes[2]), Port::new(nodes[1], nodes[2])]
+    }
+
+    /// `congruence` as it was before it was partitioned: the full
+    /// `M · B · Mᵀ` through a full-loop upper triangle, then mirrored.
+    fn full_congruence(
+        mesh: &MeshMatrix,
+        branches: usize,
+        accumulate: impl Fn(usize, f64, &mut [f64]) + Sync,
+    ) -> DMatrix<f64> {
+        let loops = mesh.loop_count();
+        if loops == 0 || branches == 0 {
+            return DMatrix::zeros(loops, loops);
+        }
+        let mut upper = vec![0.0; loops * loops];
+        upper.par_chunks_mut(loops).enumerate().for_each_init(
+            || vec![0.0; branches],
+            |product, (i, out)| {
+                product.fill(0.0);
+                for &(branch, sign) in mesh.row(i) {
+                    accumulate(branch, sign, product);
+                }
+                for (j, slot) in out.iter_mut().enumerate().skip(i) {
+                    *slot = mesh
+                        .row(j)
+                        .iter()
+                        .map(|&(branch, sign)| sign * product[branch])
+                        .sum();
+                }
+            },
+        );
+        DMatrix::from_fn(loops, loops, |i, j| upper[i.min(j) * loops + i.max(j)])
+    }
+
+    fn block(m: &DMatrix<f64>, r0: usize, c0: usize, rows: usize, cols: usize) -> DMatrix<f64> {
+        m.view((r0, c0), (rows, cols)).into_owned()
+    }
+
+    fn assert_same_bits(actual: &DMatrix<f64>, expected: &DMatrix<f64>, what: &str) {
+        assert_eq!(actual.shape(), expected.shape(), "{what}: shape");
+        for (a, e) in actual.iter().zip(expected.iter()) {
+            assert_eq!(a.to_bits(), e.to_bits(), "{what}: {a:e} vs {e:e}");
+        }
+    }
+
+    fn assert_symmetric(m: &DMatrix<f64>, what: &str) {
+        assert_eq!(m.nrows(), m.ncols(), "{what}: not square");
+        for i in 0..m.nrows() {
+            for j in 0..i {
+                assert_eq!(
+                    m[(i, j)].to_bits(),
+                    m[(j, i)].to_bits(),
+                    "{what}: ({i}, {j})"
+                );
+            }
+        }
+    }
+
+    /// A symmetric branch matrix with rounding in every entry.
+    fn branch_entry(a: usize, b: usize) -> f64 {
+        0.3 * ((a + 1) * (b + 1)) as f64 + 1.0 / (a * a + b * b + 1) as f64
+    }
+
+    fn synthetic() -> impl Fn(usize, f64, &mut [f64]) + Sync {
+        |branch, sign, row| {
+            for (k, slot) in row.iter_mut().enumerate() {
+                *slot += sign * branch_entry(branch, k);
+            }
+        }
+    }
+
+    fn assert_all_zero(blocks: [&DMatrix<f64>; 3]) {
+        for m in blocks {
+            assert!(m.iter().all(|v| v.to_bits() == 0), "{m:.3e}");
+        }
+    }
+
+    #[test]
+    fn assembled_blocks_are_the_full_congruences_bit_for_bit() {
+        let (g, nodes) = ring();
+        let d = Discretization::PerSegment(vec![
+            Subdivision::new(2, 1),
+            Subdivision::SINGLE,
+            Subdivision::new(2, 1),
+            Subdivision::SINGLE,
+        ]);
+        let system = MeshSystem::assemble(&g, &ports(nodes), &d).unwrap();
+        let mesh = system.mesh();
+        let (internal, port_count) = (mesh.internal_count(), mesh.port_count());
+        assert_eq!((internal, port_count), (3, 2));
+        let branches = system.filaments().len();
+        let inductance = partial_inductance_matrix(system.filaments()).unwrap();
+        let resistance = system.filament_resistances();
+        let l = full_congruence(mesh, branches, |branch, sign, row| {
+            for (slot, value) in row.iter_mut().zip(inductance.column(branch).iter()) {
+                *slot += sign * value;
+            }
+        });
+        let r = full_congruence(mesh, branches, |branch, sign, row| {
+            row[branch] += sign * resistance[branch];
+        });
+        for (what, actual, expected) in [
+            ("r_ee", &system.r_ee, block(&r, 0, 0, internal, internal)),
+            (
+                "r_ep",
+                &system.r_ep,
+                block(&r, 0, internal, internal, port_count),
+            ),
+            (
+                "r_pp",
+                &system.r_pp,
+                block(&r, internal, internal, port_count, port_count),
+            ),
+            ("l_ee", &system.l_ee, block(&l, 0, 0, internal, internal)),
+            (
+                "l_ep",
+                &system.l_ep,
+                block(&l, 0, internal, internal, port_count),
+            ),
+            (
+                "l_pp",
+                &system.l_pp,
+                block(&l, internal, internal, port_count, port_count),
+            ),
+        ] {
+            assert_same_bits(actual, &expected, what);
+            if what.ends_with("ee") || what.ends_with("pp") {
+                assert_symmetric(actual, what);
+            }
+        }
+    }
+
+    #[test]
+    fn blocks_are_the_full_congruence_bit_for_bit() {
+        let (g, nodes) = ring();
+        let mesh = MeshMatrix::build(&g, &[2, 1, 2, 1], &ports(nodes)).unwrap();
+        let (internal, port_count) = (mesh.internal_count(), mesh.port_count());
+        assert_eq!((internal, port_count), (3, 2));
+        let (ee, ep, pp) = congruence(&mesh, mesh.branch_count(), synthetic());
+        let full = full_congruence(&mesh, mesh.branch_count(), synthetic());
+        assert_eq!(ee.shape(), (3, 3));
+        assert_eq!(ep.shape(), (3, 2));
+        assert_eq!(pp.shape(), (2, 2));
+        assert_same_bits(&ee, &block(&full, 0, 0, internal, internal), "ee");
+        assert_same_bits(&ep, &block(&full, 0, internal, internal, port_count), "ep");
+        assert_same_bits(
+            &pp,
+            &block(&full, internal, internal, port_count, port_count),
+            "pp",
+        );
+        assert_symmetric(&ee, "ee");
+        assert_symmetric(&pp, "pp");
+    }
+
+    #[test]
+    fn a_port_only_basis_leaves_the_internal_blocks_empty() {
+        let mut g = Geometry::new();
+        let nodes = [
+            g.add_node(Node::from([0.0, 0.0, 0.0])).unwrap(),
+            g.add_node(Node::from([1e-3, 0.0, 0.0])).unwrap(),
+            g.add_node(Node::from([2e-3, 0.0, 0.0])).unwrap(),
+        ];
+        for (a, b) in [(0, 1), (1, 2)] {
+            g.add_segment(SegmentDef::new(nodes[a], nodes[b], 1e-4, 1e-4, COPPER))
+                .unwrap();
+        }
+        let ports = vec![Port::new(nodes[0], nodes[2]), Port::new(nodes[1], nodes[2])];
+        let mesh = MeshMatrix::build(&g, &[1, 1], &ports).unwrap();
+        assert_eq!((mesh.internal_count(), mesh.port_count()), (0, 2));
+        let (ee, ep, pp) = congruence(&mesh, mesh.branch_count(), synthetic());
+        let full = full_congruence(&mesh, mesh.branch_count(), synthetic());
+        assert_eq!(ee.shape(), (0, 0));
+        assert_eq!(ep.shape(), (0, 2));
+        assert_eq!(pp.shape(), (2, 2));
+        assert_same_bits(&pp, &full, "pp");
+        assert_symmetric(&pp, "pp");
+    }
+
+    #[test]
+    fn a_basis_without_ports_leaves_the_port_blocks_empty() {
+        let (g, nodes) = ring();
+        let with_ports = MeshMatrix::build(&g, &[2, 1, 2, 1], &ports(nodes)).unwrap();
+        let internal = with_ports.internal_count();
+        let rows = (0..internal).map(|i| with_ports.row(i).to_vec()).collect();
+        let mesh = MeshMatrix::from_rows(rows, with_ports.branch_count(), internal);
+        assert_eq!((mesh.internal_count(), mesh.port_count()), (3, 0));
+        let (ee, ep, pp) = congruence(&mesh, mesh.branch_count(), synthetic());
+        let full = full_congruence(&with_ports, with_ports.branch_count(), synthetic());
+        assert_eq!(ee.shape(), (3, 3));
+        assert_eq!(ep.shape(), (3, 0));
+        assert_eq!(pp.shape(), (0, 0));
+        assert_same_bits(&ee, &block(&full, 0, 0, 3, 3), "ee");
+        assert_symmetric(&ee, "ee");
+    }
+
+    #[test]
+    fn no_branches_gives_zero_blocks() {
+        let (g, nodes) = ring();
+        let mesh = MeshMatrix::build(&g, &[2, 1, 2, 1], &ports(nodes)).unwrap();
+        let (ee, ep, pp) = congruence(&mesh, 0, synthetic());
+        assert_eq!(ee.shape(), (3, 3));
+        assert_eq!(ep.shape(), (3, 2));
+        assert_eq!(pp.shape(), (2, 2));
+        assert_all_zero([&ee, &ep, &pp]);
+    }
+
+    #[test]
+    fn an_empty_basis_gives_empty_blocks() {
+        let mesh = MeshMatrix::from_rows(vec![], 0, 0);
+        let (ee, ep, pp) = congruence(&mesh, 4, synthetic());
+        assert_eq!(ee.shape(), (0, 0));
+        assert_eq!(ep.shape(), (0, 0));
+        assert_eq!(pp.shape(), (0, 0));
     }
 }
