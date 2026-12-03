@@ -89,13 +89,6 @@ impl Grid {
         (point[0] * self.dims[1] + point[1]) * self.dims[2] + point[2]
     }
 
-    /// Grid point of a linear index.
-    pub(crate) fn point(&self, index: usize) -> [usize; 3] {
-        let k = index % self.dims[2];
-        let rest = index / self.dims[2];
-        [rest / self.dims[1], rest % self.dims[1], k]
-    }
-
     /// First stencil plane along `axis` for coordinate `x`, and the
     /// Lagrange weights of the `stencil` planes from there on, written to
     /// `weights`.
@@ -121,12 +114,12 @@ impl Grid {
     }
 }
 
-/// A filament's projection onto the grid: `(grid index, weight)` pairs,
-/// sorted by index and without duplicates, and the inclusive bounding box
-/// of the indices in grid coordinates.
+/// A filament's projection onto the grid: `(grid point, weight)` pairs,
+/// sorted by point and without duplicates, and the inclusive bounding box
+/// of the points in grid coordinates.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Projection {
-    pub(crate) entries: Vec<(u32, f64)>,
+    pub(crate) entries: Vec<([u32; 3], f64)>,
     pub(crate) lo: [usize; 3],
     pub(crate) hi: [usize; 3],
 }
@@ -185,31 +178,30 @@ fn project(grid: &Grid, f: &Filament, far_distance: f64, table: &OrderTable) -> 
                 let fz = grid.axis_stencil(2, r.z, &mut wz);
                 for (i, &lx) in wx.iter().enumerate() {
                     for (j, &ly) in wy.iter().enumerate() {
-                        let row = grid.index([fx + i, fy + j, fz]);
                         let lxy = weight * lx * ly;
+                        let [x, y] = [(fx + i) as u32, (fy + j) as u32];
                         for (k, &lz) in wz.iter().enumerate() {
-                            raw.push((row + k, lxy * lz));
+                            raw.push(([x, y, (fz + k) as u32], lxy * lz));
                         }
                     }
                 }
             }
         }
     }
-    raw.sort_unstable_by_key(|&(index, _)| index);
-    let mut entries: Vec<(u32, f64)> = Vec::new();
-    for (index, weight) in raw {
+    raw.sort_unstable_by_key(|&(point, _)| point);
+    let mut entries: Vec<([u32; 3], f64)> = Vec::new();
+    for (point, weight) in raw {
         match entries.last_mut() {
-            Some(last) if last.0 as usize == index => last.1 += weight,
-            _ => entries.push((index as u32, weight)),
+            Some(last) if last.0 == point => last.1 += weight,
+            _ => entries.push((point, weight)),
         }
     }
     let mut lo = [usize::MAX; 3];
     let mut hi = [0; 3];
-    for &(index, _) in &entries {
-        let point = grid.point(index as usize);
+    for &(point, _) in &entries {
         for axis in 0..3 {
-            lo[axis] = lo[axis].min(point[axis]);
-            hi[axis] = hi[axis].max(point[axis]);
+            lo[axis] = lo[axis].min(point[axis] as usize);
+            hi[axis] = hi[axis].max(point[axis] as usize);
         }
     }
     Projection { entries, lo, hi }
@@ -273,22 +265,36 @@ mod tests {
         let first_moment: f64 = p
             .entries
             .iter()
-            .map(|&(i, w)| {
-                let point = g.point(i as usize);
-                w * (g.origin.x + point[0] as f64 * g.spacing)
-            })
+            .map(|&(point, w)| w * (g.origin.x + point[0] as f64 * g.spacing))
             .sum();
         assert!((first_moment - f.length() * f.center().x).abs() < 1e-12);
         for axis in 0..3 {
             assert!(p.lo[axis] <= p.hi[axis] && p.hi[axis] < g.dims[axis]);
         }
+        // Sorted by point, without duplicates, inside the stored box.
+        for (a, b) in p.entries.iter().zip(&p.entries[1..]) {
+            assert!(a.0 < b.0);
+        }
+        for &(point, _) in &p.entries {
+            for axis in 0..3 {
+                let coordinate = point[axis] as usize;
+                assert!(p.lo[axis] <= coordinate && coordinate <= p.hi[axis]);
+            }
+        }
     }
 
     #[test]
-    fn index_and_point_are_inverse() {
+    fn index_increases_with_lexicographic_point_order() {
         let g = grid(2);
-        for index in [0, 1, 17, g.len() / 3, g.len() - 1] {
-            assert_eq!(g.index(g.point(index)), index);
+        let mut expected = 0;
+        for x in 0..g.dims[0] {
+            for y in 0..g.dims[1] {
+                for z in 0..g.dims[2] {
+                    assert_eq!(g.index([x, y, z]), expected);
+                    expected += 1;
+                }
+            }
         }
+        assert_eq!(expected, g.len());
     }
 }
