@@ -17,7 +17,7 @@ use nalgebra::Vector3;
 use rayon::prelude::*;
 use wide::f64x4;
 
-use super::grid::{Grid, Projection};
+use super::grid::Projection;
 use crate::filament::Filament;
 use crate::inductance::neumann::{separation, Bar};
 use crate::inductance::{evaluate, KernelError, MU0_OVER_4PI, ORTHOGONAL_COS};
@@ -194,16 +194,7 @@ fn axpy(row: &mut [f64], kernel: &[f64], wg: f64, wg4: f64x4) {
     }
 }
 
-/// Grid coordinates of a projection's entries, with their weights.
-fn points(grid: &Grid, projection: &Projection) -> Vec<([i64; 3], f64)> {
-    projection
-        .entries
-        .iter()
-        .map(|&(g, w)| (grid.point(g as usize).map(|c| c as i64), w))
-        .collect()
-}
-
-/// Inclusive grid index bounds `(lo, hi)` of a partner projection box.
+/// Inclusive grid coordinate bounds `(lo, hi)` of a partner projection box.
 type GridBox = ([usize; 3], [usize; 3]);
 
 /// Inclusive grid box spanned by the projections of `partners`.
@@ -256,16 +247,16 @@ fn partner_boxes_and_table(
 /// Computes the precorrected near-field matrix.
 pub(crate) fn precorrect(
     filaments: &[Filament],
-    grid: &Grid,
+    spacing: f64,
     projections: &[Projection],
     near: &[Vec<u32>],
 ) -> Result<NearField, KernelError> {
     let n = filaments.len();
-    let (boxes, table) = partner_boxes_and_table(projections, near, grid.spacing);
+    let (boxes, table) = partner_boxes_and_table(projections, near, spacing);
 
     let upper: Vec<Vec<(u32, f64)>> = (0..n)
         .into_par_iter()
-        .map(|i| row(i, filaments, grid, projections, &near[i], boxes[i], &table))
+        .map(|i| row(i, filaments, projections, &near[i], boxes[i], &table))
         .collect::<Result<_, _>>()?;
     // Mirror the upper triangle into full rows.
     let mut counts = vec![0usize; n];
@@ -310,7 +301,6 @@ pub(crate) fn precorrect(
 fn row(
     i: usize,
     filaments: &[Filament],
-    grid: &Grid,
     projections: &[Projection],
     partners: &[u32],
     box_bounds: GridBox,
@@ -320,7 +310,7 @@ fn row(
         return Ok(Vec::new());
     }
     let fi = &filaments[i];
-    let grid_values = grid_interactions(i, partners, box_bounds, grid, projections, table);
+    let grid_values = grid_interactions(i, partners, box_bounds, projections, table);
     partners
         .iter()
         .zip(grid_values)
@@ -342,11 +332,10 @@ fn grid_interactions(
     i: usize,
     partners: &[u32],
     (lo, hi): GridBox,
-    grid: &Grid,
     projections: &[Projection],
     table: &KernelTable,
 ) -> Vec<f64> {
-    let source = points(grid, &projections[i]);
+    let source = &projections[i].entries;
     let box_dims = [0, 1, 2].map(|a| hi[a] - lo[a] + 1);
     let box_len: usize = box_dims.iter().product();
     let partner_entries: usize = partners
@@ -360,14 +349,19 @@ fn grid_interactions(
         return partners
             .iter()
             .map(|&j| {
-                points(grid, &projections[j as usize])
+                projections[j as usize]
+                    .entries
                     .iter()
                     .map(|&(h, wh)| {
                         let potential: f64 = source
                             .iter()
                             .map(|&(g, wg)| {
-                                wg * table.values
-                                    [table.index([h[0] - g[0], h[1] - g[1], h[2] - g[2]])]
+                                let offset = [
+                                    h[0] as i64 - g[0] as i64,
+                                    h[1] as i64 - g[1] as i64,
+                                    h[2] as i64 - g[2] as i64,
+                                ];
+                                wg * table.values[table.index(offset)]
                             })
                             .sum();
                         wh * potential
@@ -389,11 +383,11 @@ fn grid_interactions(
     let (dims1, dims2) = (table.dims[1], table.dims[2]);
     let [r0, r1, r2] = table.reach.map(|r| r as i64);
     let mut psi = vec![0.0; box_len];
-    for &(g, wg) in &source {
+    for &(g, wg) in source {
         let wg4 = f64x4::splat(wg);
-        let at0_base = r0 - g[0];
-        let at1_0 = (lo[1] as i64 - g[1] + r1) as usize;
-        let at2 = (lo[2] as i64 - g[2] + r2) as usize;
+        let at0_base = r0 - g[0] as i64;
+        let at1_0 = (lo[1] as i64 - g[1] as i64 + r1) as usize;
+        let at2 = (lo[2] as i64 - g[2] as i64 + r2) as usize;
         for x in 0..bx {
             let at0 = (lo[0] + x) as i64 + at0_base;
             let mut start = (at0 as usize * dims1 + at1_0) * dims2 + at2;
@@ -412,8 +406,8 @@ fn grid_interactions(
                 .entries
                 .iter()
                 .map(|&(h, wh)| {
-                    let p = grid.point(h as usize);
-                    let local = ((p[0] - lo[0]) * by + (p[1] - lo[1])) * bz + (p[2] - lo[2]);
+                    let local = ((h[0] as usize - lo[0]) * by + (h[1] as usize - lo[1])) * bz
+                        + (h[2] as usize - lo[2]);
                     wh * psi[local]
                 })
                 .sum()
@@ -497,7 +491,7 @@ mod profile {
                 auto_spacing(hi - lo, cells_per_filament * n as f64)
             }
         };
-        let grid = Grid::new(lo, hi, spacing, order + 1);
+        let grid = grid_mod::Grid::new(lo, hi, spacing, order + 1);
         let bbox_time = t.elapsed();
         let radius = params.near_field_radius * spacing;
 
@@ -555,8 +549,7 @@ mod profile {
                 || (0u64, 0u64, 0.0f64),
                 |(g, k, sum), i| {
                     let tg = Instant::now();
-                    let approx =
-                        grid_interactions(i, &pairs[i], boxes[i], &grid, &projections, &table);
+                    let approx = grid_interactions(i, &pairs[i], boxes[i], &projections, &table);
                     let g = g + tg.elapsed().as_nanos() as u64;
 
                     let fi = &filaments[i];
@@ -582,7 +575,7 @@ mod profile {
         // Cross-check: the real, unmodified `precorrect` call, for comparison
         // against reach_table + row_loop above.
         let t = Instant::now();
-        let near = precorrect(&filaments, &grid, &projections, &pairs).expect("precorrects");
+        let near = precorrect(&filaments, grid.spacing, &projections, &pairs).expect("precorrects");
         let real_precorrect_time = t.elapsed();
 
         let grid_core_time = Duration::from_nanos(grid_ns);

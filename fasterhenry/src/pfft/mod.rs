@@ -383,18 +383,20 @@ impl PfftOperator {
 
         let projections = grid::project_all(&grid, filaments, radius);
         let pairs = near::near_pairs(filaments, radius);
-        let near = near::precorrect(filaments, &grid, &projections, &pairs)?;
+        let near = near::precorrect(filaments, grid.spacing, &projections, &pairs)?;
 
+        let entry_count: usize = projections.iter().map(|p| p.entries.len()).sum();
         let mut projection_offsets = Vec::with_capacity(n + 1);
         projection_offsets.push(0);
-        let mut projection_index = Vec::new();
-        let mut projection_weight = Vec::new();
+        let mut projection_index = Vec::with_capacity(entry_count);
+        let mut projection_weight = Vec::with_capacity(entry_count);
         let mut counts = vec![0usize; grid.len()];
-        for p in &projections {
-            for &(g, w) in &p.entries {
-                projection_index.push(g);
+        for p in projections {
+            for &(point, w) in &p.entries {
+                let g = grid.index(point.map(|c| c as usize));
+                counts[g] += 1;
+                projection_index.push(g as u32);
                 projection_weight.push(w);
-                counts[g as usize] += 1;
             }
             projection_offsets.push(projection_index.len());
         }
@@ -406,12 +408,12 @@ impl PfftOperator {
         let mut fill = spread_offsets[..grid.len()].to_vec();
         let mut spread_filament = vec![0u32; projection_index.len()];
         let mut spread_weight = vec![0.0; projection_index.len()];
-        for (i, p) in projections.iter().enumerate() {
-            for &(g, w) in &p.entries {
-                let slot = &mut fill[g as usize];
-                spread_filament[*slot] = i as u32;
-                spread_weight[*slot] = w;
-                *slot += 1;
+        for i in 0..n {
+            for slot in projection_offsets[i]..projection_offsets[i + 1] {
+                let at = &mut fill[projection_index[slot] as usize];
+                spread_filament[*at] = i as u32;
+                spread_weight[*at] = projection_weight[slot];
+                *at += 1;
             }
         }
 
