@@ -460,6 +460,9 @@ impl Discretization {
     pub fn filament_count(&self, geometry: &Geometry) -> Result<usize, SolveError> {
         let segment_count = geometry.segment_count();
         self.validate(segment_count)?;
+        if segment_count == 0 {
+            return Ok(0);
+        }
         Ok(match self {
             Self::Uniform(s) => segment_count * (s.nw * s.nh),
             Self::PerSegment(list) => list.iter().map(|s| s.nw * s.nh).sum(),

@@ -1043,9 +1043,20 @@ fn filament_count_of_an_empty_geometry_is_zero() {
     for discretization in [
         Discretization::uniform(3, 2),
         Discretization::graded(3, 2, 1.5),
+        Discretization::uniform(usize::MAX, 2),
+        Discretization::graded(usize::MAX, 2, 1.5),
     ] {
         assert_eq!(discretization.filament_count(&empty).unwrap(), 0);
     }
+}
+
+#[test]
+fn filament_count_validates_grading_even_for_an_empty_geometry() {
+    let empty = geometry(&[], &[]);
+    assert!(matches!(
+        Discretization::graded(usize::MAX, 2, 0.5).filament_count(&empty),
+        Err(SolveError::InvalidGrading { .. })
+    ));
 }
 
 #[test]
