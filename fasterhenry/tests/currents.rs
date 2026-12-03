@@ -10,8 +10,8 @@
 use num_complex::Complex;
 
 use fasterhenry::{
-    skin_depth, unit_excitation, CurrentSolution, Discretization, Geometry, IterativeParams,
-    IterativeSystem, MeshSystem, Node, Port, SegmentDef, SolveError,
+    skin_depth, unit_excitation, CurrentSolution, Discretization, Geometry, GmresParams,
+    IterativeParams, IterativeSystem, MeshSystem, Node, Port, SegmentDef, SolveError,
 };
 
 type C64 = Complex<f64>;
@@ -136,6 +136,59 @@ fn power_balance_and_path_agreement_on_a_ring() {
     let z = dense.impedance(1e8).unwrap()[(0, 0)];
     let a = dense.currents(1e8, &ex).unwrap();
     assert!((a.power_balance.input_w - 0.5 * z.re).abs() < 1e-9 * z.re);
+}
+
+#[test]
+fn complex_dc_excitation_on_a_ring_agrees_across_paths() {
+    let (g, ports) = ring();
+    let d = Discretization::uniform(3, 2);
+    let dense = MeshSystem::assemble(&g, &ports, &d).unwrap();
+    let iter = IterativeSystem::assemble(&g, &ports, &d, &IterativeParams::default()).unwrap();
+    let ex = [C64::new(3.0, -2.0)];
+    let a = dense.currents(0.0, &ex).unwrap();
+    let b = iter.currents(0.0, &ex).unwrap();
+    assert!(a.filaments.iter().all(|f| f.current.im != 0.0));
+    for sol in [&a, &b] {
+        for f in &sol.filaments {
+            let out_of_phase = f.current.im * ex[0].re - f.current.re * ex[0].im;
+            assert!(
+                out_of_phase.abs() < 1e-9 * ex[0].norm_sqr(),
+                "{out_of_phase:e}"
+            );
+        }
+        assert!(sol.power_balance.relative_residual < 1e-7);
+    }
+    assert!(max_diff(&a, &b) < 1e-8, "{}", max_diff(&a, &b));
+}
+
+#[test]
+fn iterative_currents_report_a_gmres_solve_out_of_iterations() {
+    let (g, ports) = ring();
+    let d = Discretization::uniform(3, 2);
+    let starved = IterativeParams {
+        gmres: GmresParams {
+            max_iterations: 1,
+            ..GmresParams::default()
+        },
+        ..IterativeParams::default()
+    };
+    let iter = IterativeSystem::assemble(&g, &ports, &d, &starved).unwrap();
+    for f in [0.0, 1e8] {
+        match iter.currents(f, &unit_excitation(1)) {
+            Err(SolveError::NotConverged {
+                frequency,
+                port,
+                iterations,
+                relative_residual,
+            }) => {
+                assert_eq!(frequency, f);
+                assert_eq!(port, 0);
+                assert_eq!(iterations, 1);
+                assert!(relative_residual > GmresParams::default().tolerance);
+            }
+            other => panic!("expected NotConverged at {f} Hz, got {other:?}"),
+        }
+    }
 }
 
 #[test]
