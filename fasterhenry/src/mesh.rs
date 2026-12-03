@@ -296,6 +296,21 @@ impl MeshMatrix {
     pub fn row(&self, index: usize) -> &[(usize, f64)] {
         &self.rows[index]
     }
+
+    /// A basis from explicit rows, for tests of consumers that need a
+    /// partition [`build`](Self::build) rejects: no ports, or no loops.
+    #[cfg(test)]
+    pub(crate) fn from_rows(
+        rows: Vec<Vec<(usize, f64)>>,
+        branch_count: usize,
+        internal_count: usize,
+    ) -> Self {
+        Self {
+            rows,
+            branch_count,
+            internal_count,
+        }
+    }
 }
 
 /// Breadth-first spanning forest of the segment graph.
