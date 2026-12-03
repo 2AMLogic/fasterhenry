@@ -18,13 +18,12 @@ it is waiting on, see the "Blocked and waiting" table in
 direction behind this queue, and it is where operator-owned items are explained.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-03T03:55:44Z (snapshot; compare against live labels)_
+_Generated: 2026-12-03T08:11:19Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#418**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
-- **#441**: refactor: drop SegmentGrid and the per-call grid vector in discretization *(held: champion merge-risk hold)*
+- **#456**: chore(loom): resync installed Loom to v0.20.78 *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -55,7 +54,6 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#428**: Reuse built plane nodes for named equipotential lookups
-- **#435**: Remove redundant SegmentGrid and Discretization::resolve allocation in solve.rs
 - **#442**: Use one scale-safe centreline length for segments and filaments
 
 ## PRs Awaiting Review
@@ -68,9 +66,8 @@ PRs waiting on Judge (`loom:review-requested`).
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#418**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
-- **#441**: refactor: drop SegmentGrid and the per-call grid vector in discretization — closes #435 *(held: champion merge-risk hold)*
 - **#445**: fix: use the scaled norm for segment length — closes #442
+- **#456**: chore(loom): resync installed Loom to v0.20.78 *(held: champion merge-risk hold)*
 
 ## Proposed
 
@@ -96,14 +93,14 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 2 |
+| Operator merge-risk holds | 1 |
 | Very important | 0 |
 | Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 3 |
+| In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 5 |
 | PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 3 |
+| Approved PRs awaiting merge | 2 |
 | Curated | 4 |
 | Architect / Hermit proposals | 3 |
 | Active epics | 2 |
