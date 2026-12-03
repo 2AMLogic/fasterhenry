@@ -18,12 +18,13 @@ it is waiting on, see the "Blocked and waiting" table in
 direction behind this queue, and it is where operator-owned items are explained.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-02T19:45:37Z (snapshot; compare against live labels)_
+_Generated: 2026-12-03T00:11:30Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
 - **#418**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
+- **#441**: refactor: drop SegmentGrid and the per-call grid vector in discretization *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -55,7 +56,7 @@ Issues currently being built (`loom:building`).
 
 - **#428**: Reuse built plane nodes for named equipotential lookups
 - **#435**: Remove redundant SegmentGrid and Discretization::resolve allocation in solve.rs
-- **#437**: Reuse mesh connectivity when assigning current-output conductor IDs
+- **#442**: Use one scale-safe centreline length for segments and filaments
 
 ## PRs Awaiting Review
 
@@ -68,6 +69,8 @@ PRs waiting on Judge (`loom:review-requested`).
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
 - **#418**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
+- **#441**: refactor: drop SegmentGrid and the per-call grid vector in discretization — closes #435 *(held: champion merge-risk hold)*
+- **#445**: fix: use the scaled norm for segment length — closes #442
 
 ## Proposed
 
@@ -83,8 +86,8 @@ Issues carrying `loom:curated`.
 - **#171**: Refactor: split the 8.5k-line fasterhenry-cli/src/inp.rs into an inp/ module directory *(architect)* *(held)*
 - **#208**: Split inp.rs: move 5k-line inline test module into a child file *(hermit)* *(held)*
 - **#317**: Remove site/gen_hero.py: duplicates tools/gallery_figures.py for the spiral deck *(hermit)* *(held)*
-- **#436**: Deduplicate symmetric partial-inductance matrix builders and drop intermediate Vec<Vec<_>> in batch.rs *(hermit)*
-- **#438**: Filter orthogonal pairs in near_pairs and remove redundant partner/box passes in pfft/near.rs *(hermit)*
+- **#448**: Keep pFFT Projection entries in 3-D grid coordinates and remove Grid::point / near::points *(hermit)*
+- **#449**: Share one column-wise GMRES helper and generic apply_dc in iterative.rs *(hermit)*
 
 ## Epics
 
@@ -95,14 +98,14 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 2 |
 | Very important | 0 |
 | Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 5 |
 | PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 1 |
+| Approved PRs awaiting merge | 3 |
 | Curated | 4 |
 | Architect / Hermit proposals | 5 |
 | Active epics | 2 |
