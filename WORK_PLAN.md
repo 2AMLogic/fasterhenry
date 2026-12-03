@@ -18,7 +18,7 @@ it is waiting on, see the "Blocked and waiting" table in
 direction behind this queue, and it is where operator-owned items are explained.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-03T00:11:30Z (snapshot; compare against live labels)_
+_Generated: 2026-12-03T03:55:44Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -86,8 +86,6 @@ Issues carrying `loom:curated`.
 - **#171**: Refactor: split the 8.5k-line fasterhenry-cli/src/inp.rs into an inp/ module directory *(architect)* *(held)*
 - **#208**: Split inp.rs: move 5k-line inline test module into a child file *(hermit)* *(held)*
 - **#317**: Remove site/gen_hero.py: duplicates tools/gallery_figures.py for the spiral deck *(hermit)* *(held)*
-- **#448**: Keep pFFT Projection entries in 3-D grid coordinates and remove Grid::point / near::points *(hermit)*
-- **#449**: Share one column-wise GMRES helper and generic apply_dc in iterative.rs *(hermit)*
 
 ## Epics
 
@@ -107,6 +105,6 @@ Issues carrying `loom:curated`.
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 3 |
 | Curated | 4 |
-| Architect / Hermit proposals | 5 |
+| Architect / Hermit proposals | 3 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
