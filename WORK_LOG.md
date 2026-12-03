@@ -12,6 +12,8 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ### 2026-12-03
 
+- **Issue #442** (closed): Use one scale-safe centreline length for segments and filaments
+- **PR #445**: fix: use the scaled norm for segment length
 - **Issue #455** (closed): Build (ee, ep, pp) congruence blocks directly in solve.rs and drop intermediate r_mesh/l_mesh copies
 - **PR #457**: perf: build congruence blocks in place without full mesh matrices
 - **Issue #435** (closed): Remove redundant SegmentGrid and Discretization::resolve allocation in solve.rs
