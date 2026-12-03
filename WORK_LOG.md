@@ -12,6 +12,14 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ### 2026-12-02
 
+- **Issue #446** (closed): Reuse the resolved coupling table for dense assembly warnings and the filament mask
+- **PR #447**: perf: reuse the resolved coupling table in dense assembly
+- **Issue #438** (closed): Filter orthogonal pairs in near_pairs and remove redundant partner/box passes in pfft/near.rs
+- **PR #444**: refactor(pfft): filter orthogonal near pairs and reuse partner boxes
+- **Issue #436** (closed): Deduplicate symmetric partial-inductance matrix builders and drop intermediate Vec<Vec<_>> in batch.rs
+- **PR #443**: refactor(inductance): share in-place symmetric matrix builder
+- **Issue #437** (closed): Reuse mesh connectivity when assigning current-output conductor IDs
+- **PR #440**: perf: reuse mesh components for current-output conductor IDs
 - **Issue #430** (closed): Remove redundant .equiv compaction and O(N) live_position scan in inp.rs
 - **PR #433**: refactor(inp): drop the .equiv compaction table and live_position scan
 - **Issue #431** (closed): Skip group resolution for all-pairs coupling validation and warnings
