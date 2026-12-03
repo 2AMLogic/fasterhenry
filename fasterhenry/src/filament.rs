@@ -657,6 +657,23 @@ mod tests {
     }
 
     #[test]
+    fn filament_lengths_match_the_axial_span_at_each_scale() {
+        for span in [1.0, 1e-200, 1e200] {
+            let segment = Segment::new(
+                Node::new(0.0, 0.0, 0.0),
+                Node::new(span, 0.0, 0.0),
+                0.2,
+                0.1,
+                COPPER,
+            );
+            assert_eq!(Filament::new(&segment).unwrap().length(), span);
+            for filament in discretize(&segment, 2, 2).unwrap() {
+                assert_eq!(filament.length(), span);
+            }
+        }
+    }
+
+    #[test]
     fn filaments_tile_the_cross_section_in_documented_order() {
         // Axis-aligned, so the grid can be read off directly: width along +y,
         // height along +z.
