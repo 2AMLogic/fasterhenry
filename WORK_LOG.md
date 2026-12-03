@@ -12,6 +12,10 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ### 2026-12-03
 
+- **Issue #455** (closed): Build (ee, ep, pp) congruence blocks directly in solve.rs and drop intermediate r_mesh/l_mesh copies
+- **PR #457**: perf: build congruence blocks in place without full mesh matrices
+- **Issue #435** (closed): Remove redundant SegmentGrid and Discretization::resolve allocation in solve.rs
+- **PR #441**: refactor: drop SegmentGrid and the per-call grid vector in discretization
 - **Issue #449** (closed): Share one column-wise GMRES helper and generic apply_dc in iterative.rs
 - **PR #451**: refactor: dedupe the column-wise GMRES solve in iterative.rs and generalize apply_dc
 - **Issue #448** (closed): Keep pFFT Projection entries in 3-D grid coordinates and remove Grid::point / near::points
