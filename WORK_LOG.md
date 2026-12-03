@@ -10,6 +10,13 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Entries
 
+### 2026-12-03
+
+- **Issue #449** (closed): Share one column-wise GMRES helper and generic apply_dc in iterative.rs
+- **PR #451**: refactor: dedupe the column-wise GMRES solve in iterative.rs and generalize apply_dc
+- **Issue #448** (closed): Keep pFFT Projection entries in 3-D grid coordinates and remove Grid::point / near::points
+- **PR #452**: refactor(pfft): keep projection entries in 3-D grid coordinates
+
 ### 2026-12-02
 
 - **Issue #446** (closed): Reuse the resolved coupling table for dense assembly warnings and the filament mask
