@@ -10,6 +10,10 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Entries
 
+### 2026-12-04
+
+- **PR #464**: Bump Repo Skills 0.27.3 -> 0.27.4
+
 ### 2026-12-03
 
 - **Issue #442** (closed): Use one scale-safe centreline length for segments and filaments
