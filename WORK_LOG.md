@@ -10,6 +10,10 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Entries
 
+### 2026-12-05
+
+- **PR #470**: Bump Repo Skills 0.27.4 -> 0.27.8
+
 ### 2026-12-04
 
 - **PR #468**: chore(loom): resync installed Loom to v0.20.87
