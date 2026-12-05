@@ -803,8 +803,6 @@ fn axis_edges(
 /// where each class's one tie node sits.
 #[derive(Clone, Debug)]
 struct Ties {
-    /// The representative region of each declared region.
-    root: Vec<usize>,
     /// The representative region of each cell, `[i][j]`; `None` where the
     /// cell is holed or no region ties it.
     cell: Vec<Vec<Option<usize>>>,
@@ -945,7 +943,6 @@ impl GroundPlane {
         let mut cell: Vec<Vec<Option<usize>>> = (0..nx).map(|_| vec![None; ny]).collect();
         if self.equipotentials.is_empty() {
             return Ties {
-                root,
                 cell,
                 node_at: Vec::new(),
             };
@@ -995,11 +992,7 @@ impl GroundPlane {
             .zip(&tied)
             .map(|(sum, &tied)| (tied > 0).then(|| sum.map(|total| total / tied as f64)))
             .collect();
-        Ties {
-            root,
-            cell,
-            node_at,
-        }
+        Ties { cell, node_at }
     }
 
     /// The node every live cell of equipotential region `index` shares, as
@@ -1008,7 +1001,10 @@ impl GroundPlane {
     /// catches no live cell centre, and so ties nothing.
     ///
     /// Regions merged with `index` (see [`Equipotential`]) report the same
-    /// node, whichever of them is asked.
+    /// node, whichever of them is asked: rectangles merge only through a
+    /// live cell they share, and the builder gave every cell of a class
+    /// that class's one id, so the first live cell inside `index` itself
+    /// already carries the merged node.
     ///
     /// # Errors
     ///
@@ -1028,12 +1024,12 @@ impl GroundPlane {
             self.equipotentials.len()
         );
         let mesh = self.mesh()?;
-        let mut ties = self.ties(&mesh);
-        let root = find(&mut ties.root, index);
-        for (i, column) in ties.cell.iter().enumerate() {
-            for (j, class) in column.iter().enumerate() {
-                if *class == Some(root) {
-                    return Ok(centres[i][j]);
+        let region = &self.equipotentials[index];
+        for (i, column) in centres.iter().enumerate() {
+            for (j, node) in column.iter().enumerate() {
+                let centre = mesh.centre(i, j);
+                if region.ties(centre) && !self.holed(centre, mesh.cell_bounds(i, j)) {
+                    return Ok(*node);
                 }
             }
         }
@@ -1601,6 +1597,47 @@ mod tests {
         assert_ne!(first, second);
         // Each covers one cell, so the mesh is untouched but for the ties.
         assert_eq!(geometry.nodes().len(), 15);
+    }
+
+    /// The lookup reads the node the builder already gave the rectangle's
+    /// own live cells: a hole ahead of the first live cell is skipped
+    /// rather than reported as tying nothing, and a rectangle that joins a
+    /// wider one through a shared cell reports the merged tie even though
+    /// that node sits outside it.
+    #[test]
+    fn equipotential_node_finds_its_tie_inside_the_rectangle() {
+        // Cells (1, 0) and (2, 0) — centres (3, 1) and (5, 1) mm — with a
+        // hole over the first.
+        let mut geometry = Geometry::new();
+        let mut plane = test_plane();
+        plane.holes.push(Hole::Point { at: [3e-3, 1e-3] });
+        plane
+            .equipotentials
+            .push(Equipotential::new([2.5e-3, 0.5e-3], [5.5e-3, 1.5e-3]));
+        let centres = plane.build_into(&mut geometry).unwrap();
+        assert_eq!(centres[1][0], None, "the hole took the first covered cell");
+        let tie = centres[2][0].unwrap();
+        assert_eq!(plane.equipotential_node(&centres, 0).unwrap(), Some(tie));
+
+        // The first rectangle catches the bottom-row centres x = 1, 3, 5 mm,
+        // the second only x = 5 mm: the merged tie sits at their mean,
+        // x = 3 mm, outside the second rectangle.
+        let mut geometry = Geometry::new();
+        let mut plane = test_plane();
+        plane
+            .equipotentials
+            .push(Equipotential::new([0.5e-3, 0.0], [5.5e-3, 2e-3]));
+        plane
+            .equipotentials
+            .push(Equipotential::centred([5e-3, 1e-3], [1e-3, 1e-3]));
+        let centres = plane.build_into(&mut geometry).unwrap();
+        let tie = centres[0][0].unwrap();
+        for (i, column) in centres.iter().enumerate().take(3) {
+            assert_eq!(column[0], Some(tie), "cell ({i}, 0) joins the merged tie");
+        }
+        let node = geometry.nodes()[tie.0];
+        assert!((node.x - 3e-3).abs() < 1e-12, "{}", node.x);
+        assert_eq!(plane.equipotential_node(&centres, 1).unwrap(), Some(tie));
     }
 
     /// A tie composes with a contact region on the same rectangle — the
