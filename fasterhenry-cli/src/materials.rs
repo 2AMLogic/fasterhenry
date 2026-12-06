@@ -34,10 +34,9 @@
 //!   and for standard annealed copper 1.7241 µΩ·cm and 0.003 947 /K at 20 °C,
 //!   which give 1.5880 µΩ·cm at 0 °C (the temperatures the tests check).
 //!
-//! The solve applies the result once, in the crate root's shared
-//! preparation (`solver_for` and `assemble_system`), so the dense path, the
-//! iterative path and the `--currents` path all assemble the same effective
-//! σ; nothing here touches the PEEC kernels or [`Geometry`] itself.
+//! The CLI uses [`apply_conductivity`] to resolve the geometry and its report
+//! together before solver selection. Library solves use the same calculation
+//! when given a problem that still declares a model.
 
 use std::borrow::Cow;
 
@@ -49,11 +48,10 @@ use crate::problem::Problem;
 /// The opt-in conductivity model of a [`Problem`]: the `conductivity` section
 /// of a JSON problem document.
 ///
-/// With it, every segment it assigns is solved with an effective σ in place
-/// of the one it declares — temperature-scaled, and enlarged by the
-/// material's nanoscale size effect when [`size_effects`](Self::size_effects)
-/// is on. A deck has no way to state it, so a deck always solves with the
-/// declared σ.
+/// Each assigned segment uses its bulk resistivity at the run temperature.
+/// Enabling [`size_effects`](Self::size_effects) adds the material's scattering
+/// contribution to that resistivity, lowering the effective conductivity.
+/// A deck always solves with the declared σ.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Conductivity {
@@ -150,9 +148,9 @@ impl SizeModel {
             }
             Self::DiffuseFilm => {
                 "diffuse-surface Fuchs-Sondheimer film expression (Chawla et al. (2011) \
-                 Eq. (1), p1 = p2 = 0) with the segment height as the film thickness: a \
-                 wide-film approximation that neglects sidewall and grain-boundary \
-                 scattering"
+                 Eq. (1), p1 = p2 = 0) for transport in the (0001) basal plane. The \
+                 wide-film approximation uses the segment height as the film thickness \
+                 and neglects sidewall and grain-boundary scattering"
             }
             Self::Bulk => "no size effect: the bulk conductivity, temperature-scaled",
         }
@@ -265,6 +263,18 @@ impl Material {
 /// nonpositive effective resistivity.
 pub fn effective_conductivity(problem: &Problem) -> Result<Option<ConductivityReport>, String> {
     effective_geometry(problem).map(|(_, report)| report)
+}
+
+/// Resolve the model into the segment conductivities and return its report.
+/// On success, the problem holds the effective geometry and its conductivity
+/// model is cleared. Solver selection and assembly then use those σ values directly.
+pub fn apply_conductivity(problem: &mut Problem) -> Result<Option<ConductivityReport>, String> {
+    let (geometry, report) = effective_geometry(problem)?;
+    if let Cow::Owned(geometry) = geometry {
+        problem.geometry = geometry;
+    }
+    problem.conductivity = None;
+    Ok(report)
 }
 
 /// The geometry the solve assembles and the echo of how it got there.
@@ -516,10 +526,20 @@ fn wire_resistivity_ratio(
 /// relative resistivity excess of a thick film and `(3/4) κ ln(1/κ)` for the
 /// conductivity ratio of a thin one.
 fn film_conductivity_ratio(kappa: f64) -> f64 {
+    if kappa <= 1e-3 {
+        // Subtracting the integral term from 1 loses precision for thin films.
+        // Expanding the ratio itself with L = γ + ln κ gives
+        // 3κ(1−L)/4 + κ²/2 + κ³(L/16−31/192) − κ⁴/120.
+        // The first omitted term, κ⁵/1920, is below one ulp at the cutoff.
+        let log_term = EULER_MASCHERONI + kappa.ln();
+        return kappa
+            * (0.75 * (1.0 - log_term)
+                + kappa * (0.5 + kappa * (log_term / 16.0 - 31.0 / 192.0 - kappa / 120.0)));
+    }
     // The integral in closed form, with E1 the exponential integral:
     // (1 - e^-k)/4 + k e^-k (10 + k - k^2)/24 - (k^2/2 - k^4/24) E1(k).
     let e = (-kappa).exp();
-    let integral = (1.0 - e) / 4.0 + kappa * e * (10.0 + kappa - kappa * kappa) / 24.0
+    let integral = -(-kappa).exp_m1() / 4.0 + kappa * e * (10.0 + kappa - kappa * kappa) / 24.0
         - (kappa * kappa / 2.0 - kappa.powi(4) / 24.0) * exp1(kappa);
     1.0 - 1.5 / kappa * integral
 }
@@ -745,7 +765,7 @@ mod tests {
     #[test]
     fn diffuse_film_conductivity_approaches_the_thin_film_logarithm() {
         let mut previous = f64::INFINITY;
-        for kappa in [1e-2_f64, 1e-4, 1e-6, 1e-8] {
+        for kappa in [1e-2_f64, 1e-4, 1e-6, 1e-8, 1e-9, 1e-10, 1e-12] {
             let leading = 0.75 * kappa * (1.0 / kappa).ln();
             let ratio = film_conductivity_ratio(kappa) / leading;
             assert!((1.0..1.1).contains(&ratio), "kappa {kappa}: {ratio:.5}");
@@ -755,11 +775,30 @@ mod tests {
             );
             previous = ratio;
         }
-        assert!(previous < 1.03, "{previous:.5}");
+        assert!(previous < 1.016, "{previous:.5}");
 
         for kappa in [1e-8_f64, 1e-4, 1.0, 100.0, 1e6] {
             let ratio = film_conductivity_ratio(kappa);
             assert!((0.0..1.0).contains(&ratio), "kappa {kappa}: {ratio}");
+        }
+    }
+
+    #[test]
+    fn diffuse_film_agrees_with_high_precision_ratios() {
+        // The closed form evaluated with 90-digit arithmetic, including
+        // points on either side of the small-κ expansion's cutoff.
+        for (kappa, expected) in [
+            (1e-12, 2.104_035_408_827_076e-11),
+            (1e-10, 1.758_647_644_882_919_3e-9),
+            (1e-9, 1.585_953_762_953_366e-8),
+            (0.000_999, 0.005_493_654_875_706_808),
+            (0.001_001, 0.005_503_152_682_160_159),
+        ] {
+            let actual = film_conductivity_ratio(kappa);
+            assert!(
+                relative_error(actual, expected) < 1e-12,
+                "κ={kappa}: {actual}"
+            );
         }
     }
 
@@ -1072,6 +1111,7 @@ mod tests {
             assert!(film.get(key).is_none(), "a film applies no `{key}`");
         }
         let assumptions = film["assumptions"].as_str().unwrap();
+        assert!(assumptions.contains("(0001) basal plane"));
         assert!(assumptions.contains("neglects sidewall and grain-boundary scattering"));
     }
 }

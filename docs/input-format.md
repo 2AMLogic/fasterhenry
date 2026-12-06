@@ -201,16 +201,15 @@ log-spaced at `NDEC` points per decade, without editing the document.
 
 ## `conductivity`
 
-Opt-in. Absent — the default, and always for a `.inp`/`.fh` deck — every
-segment is solved with the `sigma` it declares. Present, each segment it
-assigns is solved with an **effective conductivity** instead: its `sigma`,
-taken as the bulk value at a reference temperature, scaled to the run
-temperature and — when size effects are switched on — raised by the
-resistivity the material adds at nanoscale dimensions. The segment's own
-`sigma` is the bulk reference whatever its value; naming a material only
-selects the scattering parameters. The models, the published parameters
-behind them and their limits are in the `fasterhenry-cli` README, section
-"Conductivity model".
+By default, every segment uses its declared `sigma`. This also applies to
+all `.inp` and `.fh` decks. When a JSON problem supplies a `conductivity`
+section, each assigned segment uses an **effective conductivity**. Its
+`sigma` sets the bulk conductivity at the reference temperature. The model
+scales the corresponding resistivity to the run temperature. Enabling size
+effects adds a scattering contribution to that resistivity, lowering the
+effective conductivity. The material selects the scattering parameters.
+The "Conductivity model" section of the `fasterhenry-cli` README gives the
+models, their limits and the published parameters.
 
 | field | type | required | meaning |
 |---|---|---|---|
