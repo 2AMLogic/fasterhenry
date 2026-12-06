@@ -13,6 +13,8 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ### 2026-12-06
 
+- **PR #484**: docs: record the shipped conductivity model and #295's reopen in the roadmap
+- **Issue #482** (closed): Update the roadmap to reflect the conductivity model shipped in #481
 - **PR #481**: feat: add an opt-in temperature and size-effect conductivity model
 - **PR #480**: fix: link validation Reproduce note to the benchmark accuracy section
 - **Issue #478** (closed): Link the validation page to the FastHenry measurement instead of duplicating runner instructions
