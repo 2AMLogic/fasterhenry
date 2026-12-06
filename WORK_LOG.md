@@ -6,12 +6,20 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Archives
 
+- [2026-10](work_log/WORK_LOG_2026-10.md)
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 
 ## Entries
 
+### 2026-12-06
+
+- **Issue #166** (closed): Champion merges blocked: branch-protection read returns 403 (Resource not accessible by integration)
+- **Issue #243** (closed): fasterhenry.org: public demo site (landing, gallery, benchmarks, validation, FastHenry compat) on Cloudflare Pages
+
 ### 2026-12-05
 
+- **PR #475**: docs: refresh ROADMAP status, shipped items and held-work waits
+- **Issue #473** (closed): Refresh docs/ROADMAP.md: its four "Now" items have all merged and its status line is three weeks old
 - **PR #471**: chore(loom): resync installed Loom to v0.20.92
 - **PR #470**: Bump Repo Skills 0.27.4 -> 0.27.8
 
@@ -305,34 +313,4 @@ Chronological record of completed work in this repository, maintained by the Gui
 ### 2026-10-11
 
 - **Issue #173** (closed): Guard review: keep gh-api-rawfield-body-literal-at protection
-
-### 2026-10-06
-
-- **Issue #157** (closed): Compat: approximate a diagonal contact trace by refining its bounding box
-
-### 2026-10-05
-
-- **Issue #146** (closed): Deck reader: support relx/rely/relz on ground planes (documented offset)
-- **Issue #142** (closed): Compat: default an unspecified conductivity to copper (5.8e7 S/m), with a warning
-- **Issue #141** (closed): Deck reader: accept whitespace around '=' on N, E and .default lines
-- **Issue #136** (closed): Align parse warning ordering with reporting API documentation
-- **Issue #134** (closed): Deck reader: a contact rect ending on the plane edge up to float rounding fails assembly with a zero-length segment on line 0
-- **Issue #105** (closed): Deck reader: a hole whose xy lies entirely outside the plane's footprint is a silent no-op
-- **Issue #35** (closed): Enable required status checks on main (a stale-green merge landed a failing change that needed a hotfix)
-
-### 2026-10-06
-
-- **PR #163**: Compat: approximate diagonal contact trace by padded bounding box (#157)
-
-### 2026-10-05
-
-- **PR #149**: Deck reader: support relx/rely/relz on ground planes (documented offset)
-- **PR #147**: tools: FastHenry head-to-head script + example-corpus results (#74)
-- **PR #148**: Compat: default an unspecified conductivity to copper (5.8e7 S/m), with a warning
-- **PR #150**: Deck reader: accept whitespace around '=' on N, E and .default lines
-- **PR #140**: docs: note that merges into main are CI-gated (#35)
-- **PR #139**: fix: restore main build — tag contact touch warnings with clause order
-- **PR #138**: Return parse warnings in source-clause order
-- **PR #137**: fix: contacts touching the plane edge no longer fail assembly (#134)
-- **PR #135**: feat(inp): warn when a hole or contact rect lies wholly off its plane
 
