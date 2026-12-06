@@ -18,12 +18,12 @@ it is waiting on, see the "Blocked and waiting" table in
 direction behind this queue, and it is where operator-owned items are explained.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-06T06:15:51Z (snapshot; compare against live labels)_
+_Generated: 2026-12-06T11:18:36Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-_None._
+- **#476**: chore(loom): resync installed Loom to v0.20.95 *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -41,8 +41,7 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#295**: Conductivity models: temperature coefficient and nanoscale size effects (Fuchs–Sondheimer, Mayadas–Shatzkes)
-- **#478**: Link the validation page to the FastHenry measurement instead of duplicating runner instructions
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -55,26 +54,26 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#428**: Reuse built plane nodes for named equipotential lookups
+- **#482**: Update the roadmap to reflect the conductivity model shipped in #481
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#432**: refactor: find an equipotential's node by scanning its own live cells *(held)*
-- **#476**: chore(loom): resync installed Loom to v0.20.95
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#476**: chore(loom): resync installed Loom to v0.20.95 *(held: champion merge-risk hold)*
 
 ## Proposed
 
 Issues carrying `loom:curated`.
 
-- **#295**: Conductivity models: temperature coefficient and nanoscale size effects (Fuchs–Sondheimer, Mayadas–Shatzkes) *(curated)*
 - **#311**: site: landing page that says what it does, with proof figures, an example and a Get started page *(curated)* *(held)*
+- **#482**: Update the roadmap to reflect the conductivity model shipped in #481 *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -91,14 +90,14 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 0 |
+| Operator merge-risk holds | 1 |
 | Very important | 0 |
 | Important | 1 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
-| In Progress (`loom:building`) | 1 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 6 |
-| PRs awaiting review | 2 |
-| Approved PRs awaiting merge | 0 |
+| PRs awaiting review | 1 |
+| Approved PRs awaiting merge | 1 |
 | Curated | 2 |
 | Architect / Hermit proposals | 3 |
 | Active epics | 2 |

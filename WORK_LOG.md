@@ -13,6 +13,9 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ### 2026-12-06
 
+- **PR #481**: feat: add an opt-in temperature and size-effect conductivity model
+- **PR #480**: fix: link validation Reproduce note to the benchmark accuracy section
+- **Issue #478** (closed): Link the validation page to the FastHenry measurement instead of duplicating runner instructions
 - **Issue #166** (closed): Champion merges blocked: branch-protection read returns 403 (Resource not accessible by integration)
 - **Issue #243** (closed): fasterhenry.org: public demo site (landing, gallery, benchmarks, validation, FastHenry compat) on Cloudflare Pages
 
