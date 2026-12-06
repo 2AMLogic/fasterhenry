@@ -3,12 +3,18 @@
 //!
 //! The binary logic lives in this library so the tests can drive it without
 //! spawning a process; `src/main.rs` is a thin wrapper.
+//!
+//! A JSON problem document may declare a conductivity model — a run
+//! temperature, and nanoscale size effects for copper, ruthenium and cobalt
+//! — that replaces assigned segments' σ before the solve; see
+//! [`materials`].
 
 #![forbid(unsafe_code)]
 
 pub mod cli;
 pub mod inp;
 pub mod mat;
+pub mod materials;
 pub mod outputs;
 pub mod problem;
 pub mod spice;
@@ -17,6 +23,7 @@ pub use problem::Problem;
 
 use std::path::Path;
 
+use fasterhenry::geometry::Geometry;
 use fasterhenry::{
     CurrentSolution, IterativeParams, IterativeSystem, MeshSystem, Solver, SolverChoice,
     SweepResult,
@@ -81,15 +88,30 @@ pub fn run(problem: &Problem, frequency_override: Option<Vec<f64>>) -> Result<Sw
 /// [`fasterhenry::DENSE_PATH_MAX_FILAMENTS`] when the choice is
 /// [`SolverChoice::Auto`], the forced path otherwise.
 ///
+/// The count is taken on the conductivity model's effective σ when the
+/// problem declares one — a `skin_depth` discretization picks filament counts
+/// from σ — so this refuses a model the solve would refuse.
+///
 /// A [`fasterhenry::Coupling`] that truncates something is a dense-path
 /// feature — the matrix-free operator couples every pair — so `Auto` stays
 /// dense for such a problem whatever its size, and an explicit
 /// [`SolverChoice::Iterative`] is an error rather than a silently different
 /// physical approximation.
 pub fn solver_for(problem: &Problem, choice: SolverChoice) -> Result<Solver, String> {
+    let (geometry, _) = materials::effective_geometry(problem)?;
+    solver_on(problem, &geometry, choice)
+}
+
+/// [`solver_for`]'s decision for a problem whose conductivity model has
+/// already been resolved into `geometry`.
+fn solver_on(
+    problem: &Problem,
+    geometry: &Geometry,
+    choice: SolverChoice,
+) -> Result<Solver, String> {
     let filaments = problem
         .discretization
-        .filament_count(&problem.geometry)
+        .filament_count(geometry)
         .map_err(|error| error.to_string())?;
     let solver = choice.resolve(filaments);
     if problem.coupling.is_all_pairs() {
@@ -181,9 +203,13 @@ impl System {
 }
 
 fn assemble_system(problem: &Problem, choice: SolverChoice) -> Result<System, String> {
-    if solver_for(problem, choice)? == Solver::Iterative {
+    // The conductivity model, applied once for both paths: with the effective
+    // σ in the geometry, the discretization, the resistances and the solve
+    // all see the same conductor.
+    let (geometry, _) = materials::effective_geometry(problem)?;
+    if solver_on(problem, &geometry, choice)? == Solver::Iterative {
         IterativeSystem::assemble(
-            &problem.geometry,
+            &geometry,
             &problem.ports,
             &problem.discretization,
             &IterativeParams::default(),
@@ -191,7 +217,7 @@ fn assemble_system(problem: &Problem, choice: SolverChoice) -> Result<System, St
         .map(|system| System::Iterative(Box::new(system)))
     } else {
         MeshSystem::assemble_with_coupling(
-            &problem.geometry,
+            &geometry,
             &problem.ports,
             &problem.discretization,
             &problem.coupling,
@@ -209,6 +235,11 @@ fn assemble_system(problem: &Problem, choice: SolverChoice) -> Result<System, St
 /// CLI's `--freq fmin fmax ndec`). An empty frequency list or an empty port
 /// list is reported here, by name, instead of surfacing as an obscure
 /// failure out of the assembly or an empty sweep.
+///
+/// The problem's conductivity model
+/// ([`materials`](crate::materials)) is applied here, once, before the
+/// assembly: both solve paths and the `--currents` path assemble the same
+/// effective σ, and a model the solve refuses is refused here.
 ///
 /// [`run_reporting_with`] and [`run_with_currents`] both start here, so
 /// `fasterhenry run` and `fasterhenry run --currents` cannot disagree about

@@ -92,14 +92,29 @@ fn main() -> anyhow::Result<()> {
     for warning in &warnings {
         eprintln!("warning: {warning}");
     }
+    // What the solve did to a modeled segment's conductivity: resolved by
+    // the same function the solve applied, so the echo is what was solved.
+    let conductivity = fasterhenry_cli::materials::effective_conductivity(&problem)
+        .map_err(|m| anyhow::anyhow!("{m}"))?;
+    // Each block is additive: the result's own keys and `schema_version`
+    // are untouched, and a run with neither serializes the result directly.
     let serialized = match currents_block {
-        // Additive: the result's own keys and `schema_version` are untouched.
         Some(block) => {
             let mut value = serde_json::to_value(&result)?;
             value["currents"] = block;
+            if let Some(report) = &conductivity {
+                value["conductivity"] = serde_json::to_value(report)?;
+            }
             serde_json::to_string_pretty(&value)?
         }
-        None => serde_json::to_string_pretty(&result)?,
+        None => match &conductivity {
+            Some(report) => {
+                let mut value = serde_json::to_value(&result)?;
+                value["conductivity"] = serde_json::to_value(report)?;
+                serde_json::to_string_pretty(&value)?
+            }
+            None => serde_json::to_string_pretty(&result)?,
+        },
     };
 
     match json {

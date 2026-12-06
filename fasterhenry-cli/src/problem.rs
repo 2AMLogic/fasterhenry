@@ -1,6 +1,7 @@
-//! The JSON problem document: geometry, ports, discretization, and the
-//! frequency sweep that [`crate::run`] needs — independent of whether it was
-//! read from a `.inp` deck or a JSON document directly.
+//! The JSON problem document: geometry, ports, discretization, an optional
+//! conductivity model, and the frequency sweep that [`crate::run`] needs —
+//! independent of whether it was read from a `.inp` deck or a JSON document
+//! directly.
 
 use fasterhenry::coupling::Coupling;
 use fasterhenry::geometry::Geometry;
@@ -9,6 +10,7 @@ use fasterhenry::solve::Discretization;
 use serde::{Deserialize, Serialize};
 
 use crate::inp::Deck;
+use crate::materials::Conductivity;
 
 /// A complete input to [`crate::run`]: geometry, ports, filament
 /// discretization, and the frequency sweep, all in SI units (metres,
@@ -16,7 +18,9 @@ use crate::inp::Deck;
 ///
 /// This is exactly the shape a JSON problem document deserializes to
 /// (unknown fields are rejected, matching [`Geometry`]'s own strictness); a
-/// `.inp` deck converts into one via [`From<Deck>`].
+/// `.inp` deck converts into one via [`From<Deck>`]. `coupling` and
+/// `conductivity` are the optional keys: the first defaults to coupling
+/// every pair, the second to no conductivity model at all.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Problem {
@@ -31,6 +35,13 @@ pub struct Problem {
     /// — couples every pair, so an older document reads unchanged.
     #[serde(default, skip_serializing_if = "Coupling::is_trivial")]
     pub coupling: Coupling,
+    /// The opt-in temperature- and size-effect model that replaces assigned
+    /// segments' σ with an effective one ([`materials`](crate::materials)).
+    /// Absent — the default, and always for a deck — every segment solves
+    /// with the σ it declares, and the key is left out when the problem is
+    /// serialized again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conductivity: Option<Conductivity>,
     /// The frequency sweep, in hertz.
     pub frequencies_hz: Vec<f64>,
 }
@@ -42,6 +53,7 @@ impl From<Deck> for Problem {
             ports: deck.ports,
             discretization: deck.discretization,
             coupling: deck.coupling,
+            conductivity: None,
             frequencies_hz: deck.frequencies,
         }
     }
@@ -64,6 +76,7 @@ mod tests {
             ports: vec![Port::new(NodeId(0), NodeId(1)).named("trace")],
             discretization: Discretization::Uniform(Subdivision::new(3, 2)),
             coupling: Coupling::all_pairs(),
+            conductivity: None,
             frequencies_hz: vec![0.0, 1e6],
         }
     }
