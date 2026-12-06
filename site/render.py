@@ -395,6 +395,6 @@ def validation_body(md, bench_md, render_markdown):
     o.append('<details><summary>Reproduce</summary>'
              f'<p>The commands to regenerate every reference, the CI gate markers and the maintainer notes are in '
              f'<a href="{BLOB}/docs/validation.md"><code>docs/validation.md</code></a> on GitHub. '
-             f'The FastHenry oracle comparison is <a href="{BLOB}/tools/fasthenry_compare.py"><code>tools/fasthenry_compare.py</code></a>, '
-             f'run by <a href="{BLOB}/.github/workflows/fasthenry-oracle.yml"><code>fasthenry-oracle.yml</code></a>.</p></details>')
+             f'The spiral impedance row is an operator-run FastHenry measurement, recorded with its scope in the Accuracy section of '
+             f'<a href="{BLOB}/docs/benchmarks.md#accuracy-the-replacement-claim"><code>docs/benchmarks.md</code></a>.</p></details>')
     return "\n".join(o)

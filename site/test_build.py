@@ -371,6 +371,19 @@ class Validation(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.render.validation_body(self.doc.replace("**Margin is thin", "**Margin"), self.bench, build.render_markdown)
 
+    def test_reproduce_links_the_fasthenry_row_to_the_benchmark_doc_not_the_oracle_workflow(self):
+        d = re.search(r"<details><summary>Reproduce</summary>(.*?)</details>", self.html, re.S).group(1)
+        self.assertIn(f'<a href="{self.render.BLOB}/docs/validation.md"><code>docs/validation.md</code></a>', d)
+        self.assertNotIn("fasthenry-oracle.yml", d)
+        self.assertNotIn("fasthenry_compare.py", d)
+        self.assertIn("operator-run", d)
+        m = re.search(rf'href="{re.escape(self.render.BLOB)}/docs/benchmarks\.md#([^"]+)"', d)
+        self.assertIsNotNone(m, d)
+        heading = re.search(r"^## Accuracy.*$", self.bench, re.M).group(0)[3:]
+        self.assertEqual(m.group(1), self.render.mdinline.slug(heading, set()))
+        self.assertIn(("Spiral impedance at 1 MHz", "FastHenry (operator-run)"),
+                      [(r[0], r[1]) for r in self.render.validation_summary(self.doc, self.bench)])
+
 
 class Charts(unittest.TestCase):
     """The shared chart module and the inline figures (issue #307)."""
