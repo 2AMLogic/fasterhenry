@@ -72,7 +72,9 @@ Nothing is startable at `ef99e8d`: no open issue is approved for work
 - **A human call on a held proposal.** The `inp.rs` split (#171, then #208)
   and the `site/gen_hero.py` removal (#317), which also waits on #311.
 - **An operator decision on the issue.** The landing page (#311), the site
-  umbrella (#243) and the branch-protection read (#166).
+  umbrella (#243), the conductivity models (#295, open under operator review
+  with the copper, ruthenium and cobalt model on `main`, PR #481) and the
+  branch-protection read (#166).
 - **A release tag.** Publishing 0.2.0.
 - **A capability outside this repository.** The Auditor's Rust toolchain
   (#172).
@@ -111,7 +113,8 @@ done-when.
 - **Aluminum, tungsten and built-in temperature coefficients** (#477). The
   opt-in conductivity model they extend is on `main` (#295, PR #481): a
   user-supplied temperature coefficient and size-effect scattering for
-  copper, ruthenium and cobalt, in JSON problems only. First: which readable
+  copper, ruthenium and cobalt, in JSON problems only. The models live here
+  unless a shared material format ships (#340). First: which readable
   publication carries each value, with its units and reference temperature?
 - **Re-measure the scaling table.** The README wall times predate #58 and
   #60. First: which machine class is the reference, given the dense column
@@ -129,6 +132,7 @@ done-when.
 | #243 site umbrella | close-out; the site is live and its three children merged |
 | #74 corpus comparison | an operator-run rerun; FastHenry and its decks cannot enter this repository or CI |
 | #186 oracle smoke run | a workflow dispatch by a maintainer |
+| #295 conductivity models | an operator decision (`loom:operator`); reopened 2026-12-06 after PR #481 put the opt-in copper, ruthenium and cobalt model on `main` |
 | #477 aluminum, tungsten and built-in temperature coefficients | a readable published source for each value (the issue's park record) |
 | #166 branch-protection read | an operator decision; merges are no longer blocked |
 | #172 Auditor Rust toolchain | a worker capability change outside this repository |
