@@ -101,6 +101,75 @@ JSON, `Zc.mat` and SPICE outputs are unchanged and `schema_version` stays 1.
 validation fixtures. Iterative path: bounded by a small multiple of the GMRES
 relative-residual tolerance (default `1e-10`), not by machine epsilon.
 
+## `conductivity` — effective conductivity of a modeled run
+
+Additive, like `currents`: present only when the problem document declares
+a `conductivity` model ([`input-format.md`](input-format.md)), and absent
+from every other run — a deck, or a document without one, prints exactly the
+result it did before, `schema_version` staying 1. It echoes, per assigned
+segment, what the solve did to that segment's σ: the model and its
+assumptions, the temperatures, the reference σ, the coefficient, the
+material, the dimensions, the scattering inputs and the effective σ the
+segment was solved with. It comes from the same function the solve applied,
+so the echo is what was solved: a control problem with the echoed
+`effective_sigma_s_per_m` as a plain `sigma` reproduces the sweep bit for bit.
+Keys are written in alphabetical order, as in the `currents` block.
+
+For the 68 nm × 45 nm Cu line of `input-format.md`, solved at 85 °C:
+
+```
+"conductivity": {
+  "reference_temperature_k": 293.15,
+  "segments": [
+    {
+      "alpha_per_k": 0.003947,
+      "assumptions": "Chawla et al. (2011) Eq. (6): Dingle's rectangular-wire surface term (Eq. (5), for width and height above the mean free path) plus the Mayadas-Shatzkes grain term with its D/w correction; the grain reflection R and grain size D are that paper's small-grain wire sample, not copper in general",
+      "bulk_resistivity_ohm_m": 2.1664741379310346e-8,
+      "effective_resistivity_ohm_m": 4.1092041909717414e-8,
+      "effective_sigma_s_per_m": 24335612.28709642,
+      "grain_reflection": 0.3,
+      "grain_size_m": 1.15e-7,
+      "height_m": 4.5e-8,
+      "material": "cu",
+      "mean_free_path_m": 3.9e-8,
+      "model": "chawla_eq6_wire",
+      "reference_sigma_s_per_m": 58000000.0,
+      "segment": 0,
+      "size_excess_ohm_m": 1.9427300530407067e-8,
+      "size_resistivity_ratio": 2.1267834307636098,
+      "specularity": 0.0,
+      "temperature_ratio": 1.256555,
+      "width_m": 6.8e-8
+    }
+  ],
+  "size_effects": true,
+  "temperature_k": 358.15,
+  "temperature_model": "rho(T) = (1/sigma) * [1 + alpha_per_k * (temperature_k - reference_temperature_k)]; with size_effects, the reference-temperature excess rho_size(Tref) - rho_bulk(Tref) is added once, unchanged: a fixed-excess approximation that holds near room temperature"
+}
+```
+
+| field | unit | meaning |
+|---|---|---|
+| `temperature_k`, `reference_temperature_k` | K | the temperature of the run, and the temperature the declared σ is stated at |
+| `size_effects` | – | whether a size effect was added |
+| `temperature_model` | – | the temperature rule, stated once for every segment |
+| `segments[k]` | – | one entry per assigned segment, in segment order; a segment assigned `null` keeps its σ and is not listed |
+| `.segment` | – | index of the segment in `geometry.segments` |
+| `.material` | – | the assigned metal: `cu`, `ru` or `co` |
+| `.model` | – | the expression applied: `chawla_eq6_wire`, `diffuse_film`, or `bulk` for no size effect |
+| `.assumptions` | – | what that expression assumes about the segment |
+| `.reference_sigma_s_per_m` | S/m | the segment's declared σ: the bulk reference conductivity |
+| `.alpha_per_k` | 1/K | the volume-resistivity coefficient, when one was supplied |
+| `.width_m`, `.height_m` | m | the segment's conducting cross-section |
+| `.mean_free_path_m`, `.specularity` | m, – | scattering inputs that were applied; absent under `bulk` |
+| `.grain_reflection`, `.grain_size_m` | –, m | the grain-boundary inputs of `chawla_eq6_wire`; absent for every other model |
+| `.temperature_ratio` | – | `ρbulk(T) / ρbulk(Tref) = 1 + α (T − Tref)` |
+| `.size_resistivity_ratio` | – | `ρsize(Tref) / ρbulk(Tref)`; exactly 1 under `bulk` |
+| `.bulk_resistivity_ohm_m` | Ω·m | `ρbulk(T)`, the reference resistivity scaled to the run temperature |
+| `.size_excess_ohm_m` | Ω·m | `ρsize(Tref) − ρbulk(Tref)`, added to it once; 0 under `bulk` |
+| `.effective_resistivity_ohm_m` | Ω·m | their sum: the resistivity the segment was solved with |
+| `.effective_sigma_s_per_m` | S/m | its reciprocal: the σ the segment was solved with |
+
 ## Validation of both formats
 
 `tests/roundtrip.rs` checks the MAT byte layout structurally; CI loads a

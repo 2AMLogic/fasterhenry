@@ -116,8 +116,9 @@ fn the_first_example_is_the_minimal_one() {
 
 /// The document's claim about the strictness boundary: unknown keys are
 /// rejected everywhere in a problem document — at the top level, in
-/// `geometry`, in each node and segment, in each port, in `coupling`, and in
-/// every `discretization` payload.
+/// `geometry`, in each node and segment, in each port, in `coupling`, in
+/// every `discretization` payload, and in `conductivity` and each of its
+/// assignment objects.
 ///
 /// Every member of that boundary is load-bearing prose, so pin every member,
 /// not a sample of it. An earlier revision of this test pinned only the
@@ -149,6 +150,19 @@ fn the_documented_strictness_boundary_holds() {
             "a discretization payload",
             "\"nw\": 3,",
             "\"typo\": 1, ",
+            true,
+        ),
+        (
+            "conductivity",
+            "\"frequencies_hz\":",
+            "\"conductivity\": { \"typo\": true }, ",
+            true,
+        ),
+        (
+            "a conductivity assignment",
+            "\"frequencies_hz\":",
+            "\"conductivity\": { \"temperature_k\": 293.15, \"reference_temperature_k\": 293.15, \
+             \"segments\": [{ \"material\": \"cu\", \"typo\": 1 }] }, ",
             true,
         ),
     ];
@@ -351,5 +365,68 @@ fn the_documented_discretization_payloads_all_reject_unknown_keys() {
             "an unknown key in a `{key}` payload is rejected, but not by \
              name: {error}"
         );
+    }
+}
+
+/// The `conductivity` section shows one worked fragment in a bare fence (a
+/// fragment, so not one of the complete documents the tests above parse) and
+/// spells the materials as inline code in its assignment table. Parse both
+/// against the types they document: the fragment as a `Conductivity`, and
+/// every spelled material as a `Material`, so neither can drift from the
+/// schema.
+#[test]
+fn the_documented_conductivity_fragment_and_materials_parse() {
+    use fasterhenry_cli::materials::{Assignment, Conductivity, Material};
+
+    let text = document();
+    let section = text
+        .split("## `conductivity`")
+        .nth(1)
+        .expect("the document still has a `conductivity` section");
+
+    let mut lines = section.lines().skip_while(|line| line.trim() != "```");
+    lines.next();
+    let fragment: Vec<&str> = lines.take_while(|line| line.trim() != "```").collect();
+    assert!(
+        !fragment.is_empty(),
+        "the conductivity section's fence is empty"
+    );
+    let fragment = fragment.join("\n");
+    let fragment = fragment
+        .trim()
+        .trim_end_matches(',')
+        .replacen("\"conductivity\": {", "{", 1);
+    let model: Conductivity = serde_json::from_str(&fragment).unwrap_or_else(|error| {
+        panic!("the documented conductivity fragment does not parse: {error}\n{fragment}")
+    });
+    assert_eq!(model.temperature_k, 358.15);
+    assert_eq!(model.reference_temperature_k, 293.15);
+    assert!(model.size_effects);
+    assert!(
+        matches!(
+            model.segments.as_slice(),
+            [Some(Assignment {
+                material: Material::Cu,
+                alpha_per_k: Some(alpha)
+            })] if *alpha == 0.003947
+        ),
+        "{model:?}"
+    );
+
+    let row = section
+        .lines()
+        .find(|line| line.starts_with("| `material` |"))
+        .expect("the assignment table still has a `material` row");
+    let cell = row.split('|').nth(2).expect("the row has a type cell");
+    let spelled: Vec<&str> = cell.split('`').skip(1).step_by(2).collect();
+    assert_eq!(
+        spelled,
+        ["cu", "ru", "co"],
+        "the documented materials, in order"
+    );
+    for material in spelled {
+        serde_json::from_str::<Material>(&format!("\"{material}\"")).unwrap_or_else(|error| {
+            panic!("documented material `{material}` does not parse: {error}")
+        });
     }
 }

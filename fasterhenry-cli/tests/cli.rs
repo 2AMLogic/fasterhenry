@@ -791,6 +791,172 @@ fn currents_flag_writes_csv_and_json_block_without_changing_other_outputs() {
     }
 }
 
+/// Issue #295: a run with a conductivity model adds an additive
+/// `conductivity` object to its JSON — one entry per assigned segment with
+/// the model, its assumptions and the inputs, and the effective σ the segment
+/// was solved with — on stdout and in `--json`, beside the `currents` block
+/// when that is asked for too. The echo equals the library's report, and a
+/// control with the echoed σ solved as a plain constant reproduces the
+/// modeled impedances. A run without a model still prints the plain result:
+/// no `conductivity` key, and nothing else moved.
+#[test]
+fn conductivity_model_is_echoed_in_the_json_result() {
+    let directory = scratch("conductivity-echo");
+    let mut document = serde_json::json!({
+        "geometry": {
+            "nodes": [{ "x": 0.0, "y": 0.0, "z": 0.0 }, { "x": 1e-5, "y": 0.0, "z": 0.0 }],
+            "segments": [
+                { "a": 0, "b": 1, "width": 68e-9, "height": 45e-9, "sigma": 5.8e7 }
+            ]
+        },
+        "ports": [{ "positive": 0, "negative": 1 }],
+        "discretization": { "uniform": { "nw": 3, "nh": 2 } },
+        "frequencies_hz": [0.0, 1e9],
+        "conductivity": {
+            "temperature_k": 358.15,
+            "reference_temperature_k": 293.15,
+            "size_effects": true,
+            "segments": [{ "material": "cu", "alpha_per_k": 0.003947 }]
+        }
+    });
+    let write = |name: &str, document: &serde_json::Value| {
+        let path = directory.join(name);
+        std::fs::write(&path, document.to_string()).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let wire = write("wire.json", &document);
+
+    let modeled = fasterhenry(&directory, &["run", &wire]);
+    assert!(modeled.status.success(), "{}", stderr(&modeled));
+    let stdout: serde_json::Value = serde_json::from_slice(&modeled.stdout).unwrap();
+    assert_eq!(stdout["schema_version"], 1);
+    let to_file = fasterhenry(&directory, &["run", &wire, "--json", "out.json"]);
+    assert!(to_file.status.success(), "{}", stderr(&to_file));
+    assert!(
+        to_file.stdout.is_empty(),
+        "--json redirects the result from stdout"
+    );
+    let file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(directory.join("out.json")).unwrap()).unwrap();
+    let mut stdout_untimed = stdout.clone();
+    stdout_untimed["provenance"]["timing"] = serde_json::Value::Null;
+    let mut file_untimed = file;
+    file_untimed["provenance"]["timing"] = serde_json::Value::Null;
+    assert_eq!(
+        stdout_untimed, file_untimed,
+        "--json writes what stdout prints"
+    );
+
+    // The echo is the library's report, to the last digit.
+    let problem: fasterhenry_cli::Problem = serde_json::from_value(document.clone()).unwrap();
+    let report = fasterhenry_cli::materials::effective_conductivity(&problem)
+        .unwrap()
+        .unwrap();
+    let echo = stdout["conductivity"]
+        .as_object()
+        .expect("the conductivity echo");
+    assert_eq!(echo.len(), 5, "{echo:?}");
+    assert_eq!(
+        stdout["conductivity"],
+        serde_json::to_value(&report).unwrap()
+    );
+    assert_eq!(
+        stdout["conductivity"]["segments"][0]["model"],
+        "chawla_eq6_wire"
+    );
+    let sigma = report.segments[0].effective_sigma_s_per_m;
+    assert!(sigma < 5.8e7);
+
+    // The same line as a plain constant with the echoed σ solves identically.
+    document["geometry"]["segments"][0]["sigma"] = serde_json::json!(sigma);
+    document.as_object_mut().unwrap().remove("conductivity");
+    let control = fasterhenry(&directory, &["run", &write("control.json", &document)]);
+    assert!(control.status.success(), "{}", stderr(&control));
+    let mut control_json: serde_json::Value = serde_json::from_slice(&control.stdout).unwrap();
+    assert!(
+        control_json.get("conductivity").is_none(),
+        "a run without a model prints no `conductivity` key"
+    );
+    let keys: Vec<&str> = control_json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "frequencies_hz",
+            "impedance_ohm",
+            "ports",
+            "provenance",
+            "schema_version"
+        ],
+        "the plain result's keys are exactly what they were"
+    );
+    let mut modeled_json = stdout.clone();
+    modeled_json.as_object_mut().unwrap().remove("conductivity");
+    for json in [&mut modeled_json, &mut control_json] {
+        json["provenance"]["timing"] = serde_json::Value::Null;
+    }
+    assert_eq!(
+        modeled_json, control_json,
+        "the echoed σ is the σ that was solved"
+    );
+
+    // The block composes with `--currents`.
+    let both = fasterhenry(&directory, &["run", &wire, "--currents", "i.csv"]);
+    assert!(both.status.success(), "{}", stderr(&both));
+    let both: serde_json::Value = serde_json::from_slice(&both.stdout).unwrap();
+    assert!(both["currents"].is_object());
+    assert_eq!(both["conductivity"], stdout["conductivity"]);
+
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// Issue #295: a model the solve refuses is a named error on stderr with a
+/// nonzero exit and no result on stdout — here a Cu wire narrower than the
+/// mean free path, and an unknown material at parse time.
+#[test]
+fn an_invalid_conductivity_model_is_a_named_error() {
+    let directory = scratch("conductivity-refused");
+    let mut document = serde_json::json!({
+        "geometry": {
+            "nodes": [{ "x": 0.0, "y": 0.0, "z": 0.0 }, { "x": 1e-5, "y": 0.0, "z": 0.0 }],
+            "segments": [
+                { "a": 0, "b": 1, "width": 30e-9, "height": 45e-9, "sigma": 5.8e7 }
+            ]
+        },
+        "ports": [{ "positive": 0, "negative": 1 }],
+        "discretization": { "uniform": { "nw": 3, "nh": 2 } },
+        "frequencies_hz": [0.0],
+        "conductivity": {
+            "temperature_k": 293.15,
+            "reference_temperature_k": 293.15,
+            "size_effects": true,
+            "segments": [{ "material": "cu" }]
+        }
+    });
+    for (width, material, named) in [
+        (30e-9, "cu", "mean free path"),
+        (68e-9, "al", "unknown variant `al`"),
+    ] {
+        document["geometry"]["segments"][0]["width"] = serde_json::json!(width);
+        document["conductivity"]["segments"][0]["material"] = serde_json::json!(material);
+        let path = directory.join("wire.json");
+        std::fs::write(&path, document.to_string()).unwrap();
+        let output = fasterhenry(&directory, &["run", path.to_str().unwrap()]);
+        assert!(
+            !output.status.success(),
+            "must exit nonzero: {}",
+            stderr(&output)
+        );
+        assert!(stderr(&output).contains(named), "{}", stderr(&output));
+        assert!(output.stdout.is_empty(), "no result on a refused run");
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// The README's pasted `$ fasterhenry --help` block is the crates.io page's
 /// only in-page option reference, so it is pinned here to the command's real
 /// rendered long help: when an `#[arg]` doc comment changes, this fails on

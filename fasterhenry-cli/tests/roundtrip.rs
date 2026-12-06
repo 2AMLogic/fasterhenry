@@ -4,6 +4,7 @@
 
 use fasterhenry::{Solver, SolverChoice, DENSE_PATH_MAX_FILAMENTS};
 use fasterhenry_cli::inp::ParseOptions;
+use fasterhenry_cli::materials::{effective_conductivity, SizeModel};
 use fasterhenry_cli::{
     read_inputs, read_inputs_with, run, run_reporting_with, run_with_currents, solver_for,
 };
@@ -132,6 +133,7 @@ fn spice_subcircuit_stamps_r_and_l() {
         ],
         discretization: Discretization::Uniform(Subdivision::new(2, 2)),
         coupling: fasterhenry::Coupling::all_pairs(),
+        conductivity: None,
         frequencies_hz: vec![],
     };
     let result = run(&coupled, Some(vec![1e6])).unwrap();
@@ -837,5 +839,189 @@ e1 n1 n2 w={side} h={side}
                 .expect_err("native mode keeps the missing-conductivity error");
         assert_eq!(error.line, 4, "{unit}");
         assert!(error.message.contains("has no conductivity"), "{error}");
+    }
+}
+
+/// A 10 µm Cu line of `width_m` × 45 nm — 45 nm is the thickness of the wires
+/// in Chawla et al., Fig. 5 — with 5.8e7 S/m declared for it, swept from DC
+/// to 1 GHz, as a JSON problem document. `conductivity` is the model section,
+/// or `None` for no model at all.
+fn copper_wire_document(
+    width_m: f64,
+    conductivity: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let mut document = serde_json::json!({
+        "geometry": {
+            "nodes": [{ "x": 0.0, "y": 0.0, "z": 0.0 }, { "x": 1e-5, "y": 0.0, "z": 0.0 }],
+            "segments": [{ "a": 0, "b": 1, "width": width_m, "height": 45e-9, "sigma": 5.8e7 }]
+        },
+        "ports": [{ "positive": 0, "negative": 1 }],
+        "discretization": { "uniform": { "nw": 3, "nh": 2 } },
+        "frequencies_hz": [0.0, 1e9]
+    });
+    if let Some(conductivity) = conductivity {
+        document["conductivity"] = conductivity;
+    }
+    document
+}
+
+/// Issue #295: the conductivity model is opt-in, and a model that changes
+/// nothing changes nothing — bit for bit. With size effects off at the
+/// reference temperature a named material keeps its segment's declared σ (the
+/// spiral's 5.8e7 S/m, whatever the published bulk value) and a `null`
+/// assignment keeps its segment's; sweep, result JSON and `--currents` output
+/// all equal the unmodeled run's. A deck has no model, and a problem without
+/// one still serializes without the key.
+#[test]
+fn an_identity_conductivity_model_is_bit_identical_to_no_model() {
+    let plain = read_inputs(&fixture("spiral.json")).unwrap();
+    let deck = read_inputs(&fixture("spiral.inp")).unwrap();
+    assert!(plain.conductivity.is_none() && deck.conductivity.is_none());
+    let text = serde_json::to_string(&plain).unwrap();
+    assert!(!text.contains("conductivity"), "{text}");
+
+    let mut document = serde_json::to_value(&plain).unwrap();
+    document["conductivity"] = serde_json::json!({
+        "temperature_k": 293.15,
+        "reference_temperature_k": 293.15,
+        "segments": [
+            { "material": "cu", "alpha_per_k": 0.003947 },
+            null,
+            { "material": "ru" },
+            { "material": "co" },
+            { "material": "cu" },
+            null,
+            { "material": "ru" },
+            { "material": "co" }
+        ]
+    });
+    let modeled: fasterhenry_cli::Problem = serde_json::from_value(document).unwrap();
+    assert!(modeled.conductivity.is_some());
+
+    let expected = run(&plain, None).unwrap().without_timing();
+    assert_eq!(run(&deck, None).unwrap().without_timing(), expected);
+    let actual = run(&modeled, None).unwrap().without_timing();
+    assert_eq!(actual, expected);
+    assert_eq!(
+        serde_json::to_string_pretty(&actual).unwrap(),
+        serde_json::to_string_pretty(&expected).unwrap()
+    );
+
+    // The `--currents` path takes the same preparation: sweep, CSV and block.
+    let currents = |problem: &fasterhenry_cli::Problem| {
+        let mut csv = Vec::new();
+        let (sweep, _, block) =
+            run_with_currents(problem, None, SolverChoice::Auto, &mut csv).unwrap();
+        (sweep.without_timing(), csv, block)
+    };
+    assert_eq!(currents(&modeled), currents(&plain));
+}
+
+/// Issue #295: a modeled segment is solved with exactly the σ the echo
+/// reports. A control with that constant σ and no model reproduces the
+/// modeled sweep bit for bit — dense and iterative, plain and `--currents` —
+/// while the same line with its declared σ gives a different answer.
+#[test]
+fn a_modeled_segment_matches_a_constant_sigma_control() {
+    let modeled: fasterhenry_cli::Problem = serde_json::from_value(copper_wire_document(
+        68e-9,
+        Some(serde_json::json!({
+            "temperature_k": 358.15,
+            "reference_temperature_k": 293.15,
+            "size_effects": true,
+            "segments": [{ "material": "cu", "alpha_per_k": 0.003947 }]
+        })),
+    ))
+    .unwrap();
+    let entry = &effective_conductivity(&modeled).unwrap().unwrap().segments[0];
+    assert_eq!(entry.model, SizeModel::ChawlaEq6Wire);
+    assert_eq!(entry.reference_sigma_s_per_m, 5.8e7);
+
+    // ρ(T) = ρref (1 + α ΔT) + ρref (F − 1), from the echoed inputs.
+    let rho_ref = 1.0 / 5.8e7;
+    let expected =
+        rho_ref * (1.0 + 0.003947 * 65.0) + rho_ref * (entry.size_resistivity_ratio - 1.0);
+    assert!((entry.effective_resistivity_ohm_m - expected).abs() < 1e-22);
+    let sigma = entry.effective_sigma_s_per_m;
+    assert!(sigma < 5.8e7 && sigma > 1e7, "{sigma:e}");
+
+    let mut document = copper_wire_document(68e-9, None);
+    document["geometry"]["segments"][0]["sigma"] = serde_json::json!(sigma);
+    let control: fasterhenry_cli::Problem = serde_json::from_value(document).unwrap();
+    let unmodeled: fasterhenry_cli::Problem =
+        serde_json::from_value(copper_wire_document(68e-9, None)).unwrap();
+    assert!(control.conductivity.is_none());
+
+    for choice in [SolverChoice::Auto, SolverChoice::Iterative] {
+        let (sweep, warnings) = run_reporting_with(&modeled, None, choice).unwrap();
+        let (control_sweep, control_warnings) = run_reporting_with(&control, None, choice).unwrap();
+        assert_eq!(
+            sweep.without_timing(),
+            control_sweep.without_timing(),
+            "{choice:?}"
+        );
+        assert_eq!(warnings, control_warnings);
+
+        let mut csv = Vec::new();
+        let mut control_csv = Vec::new();
+        let (sweep, _, block) = run_with_currents(&modeled, None, choice, &mut csv).unwrap();
+        let (control_sweep, _, control_block) =
+            run_with_currents(&control, None, choice, &mut control_csv).unwrap();
+        assert_eq!(
+            sweep.without_timing(),
+            control_sweep.without_timing(),
+            "{choice:?}"
+        );
+        assert_eq!(block, control_block, "{choice:?}");
+        assert_eq!(csv, control_csv, "{choice:?}");
+    }
+
+    let dc = |problem: &fasterhenry_cli::Problem| {
+        run(problem, Some(vec![0.0])).unwrap().impedance_ohm[0][(0, 0)].re
+    };
+    assert!(
+        dc(&modeled) > dc(&unmodeled),
+        "a lower effective conductivity is a higher resistance"
+    );
+}
+
+/// Issue #295: the solve refuses what the model refuses, from both entry
+/// points and before a `--currents` CSV is touched — here a Cu wire narrower
+/// than the mean free path, and a temperature change with no coefficient.
+#[test]
+fn an_invalid_conductivity_model_fails_the_solve_before_writing() {
+    let too_narrow = serde_json::from_value::<fasterhenry_cli::Problem>(copper_wire_document(
+        30e-9,
+        Some(serde_json::json!({
+            "temperature_k": 293.15,
+            "reference_temperature_k": 293.15,
+            "size_effects": true,
+            "segments": [{ "material": "cu" }]
+        })),
+    ))
+    .unwrap();
+    let no_coefficient = serde_json::from_value::<fasterhenry_cli::Problem>(copper_wire_document(
+        68e-9,
+        Some(serde_json::json!({
+            "temperature_k": 358.15,
+            "reference_temperature_k": 293.15,
+            "segments": [{ "material": "cu" }]
+        })),
+    ))
+    .unwrap();
+
+    for (problem, named) in [
+        (&too_narrow, "mean free path"),
+        (&no_coefficient, "alpha_per_k"),
+    ] {
+        let error = run(problem, None).expect_err("the solve refuses the model");
+        assert!(error.contains(named), "{error}");
+        let mut csv = Vec::new();
+        let error = run_with_currents(problem, None, SolverChoice::Auto, &mut csv)
+            .expect_err("the currents path refuses it too");
+        assert!(error.contains(named), "{error}");
+        assert!(csv.is_empty(), "the refusal comes before the CSV header");
+        let error = solver_for(problem, SolverChoice::Auto).expect_err("so does the path choice");
+        assert!(error.contains(named), "{error}");
     }
 }

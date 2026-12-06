@@ -93,6 +93,40 @@ enforces this over every published document.
   published `include` allowlist, so the links are absolute. Run them with
   `cargo run --example two_port` and `cargo run --release --example iterative`
   (the pFFT path is ~35× slower in a debug build).
+- An opt-in conductivity model for JSON problem documents (issue #295): a
+  `conductivity` section — the run and reference temperatures in kelvin, a
+  `size_effects` switch, and one assignment per segment (a `material` of
+  `cu`, `ru` or `co` with its `alpha_per_k`, or `null`) — replaces each
+  assigned segment's σ with an effective conductivity before it is
+  discretized and assembled, once, on the dense path, the iterative path and
+  with `--currents`. The segment's declared σ stays the bulk reference; the
+  material only selects scattering parameters, each read from the
+  publication it cites. The temperature law is
+  `ρ(T) = (1/σ) [1 + α (T − Tref)]` with a user-supplied α — there is no
+  built-in coefficient table; aluminum, tungsten and that table are deferred
+  to #477 until readable sources exist — and with size effects the
+  reference-temperature excess is added once. `cu` wires follow Chawla et
+  al., Phys. Rev. B 84, 235423 (2011), Eq. (6): Dingle's rectangular
+  surface term plus the Mayadas–Shatzkes grain term with its `D/w`
+  correction, as that paper's small-grain sample (λ = 39 nm, p = 0, R =
+  0.30, D = 115 nm), and need a width and a height above 39 nm. `ru` and
+  `co` films follow the diffuse-surface Fuchs–Sondheimer expression with
+  λ = 6.7 and 19.5 nm from Milosevic et al. (IEEE Nanotechnology Symposium
+  2018). The result JSON of a modeled run gains an additive `conductivity`
+  object that echoes, per segment, the model, its assumptions, the
+  temperatures, the reference σ, the coefficient, the material, the
+  dimensions, the scattering inputs and the effective σ. Without a model
+  nothing changes; a model that changes nothing (size effects off at the
+  reference temperature, or a `null` assignment) keeps the declared σ bit
+  for bit; decks are unaffected. Library: the new `fasterhenry_cli::materials`
+  module (`Conductivity`, `Assignment`, `Material`, `ConductivityReport` and
+  `effective_conductivity`, the report the solve applies). `Problem` gains a
+  `conductivity` field, so a struct literal now states it (`conductivity:
+  None`). Units, the expressions, their assumptions and their sources are in
+  the [CLI README](https://github.com/2AMLogic/fasterhenry/blob/main/fasterhenry-cli/README.md#conductivity-model),
+  [`docs/input-format.md`](https://github.com/2AMLogic/fasterhenry/blob/main/docs/input-format.md)
+  and
+  [`docs/output-formats.md`](https://github.com/2AMLogic/fasterhenry/blob/main/docs/output-formats.md).
 
 ### Changed
 

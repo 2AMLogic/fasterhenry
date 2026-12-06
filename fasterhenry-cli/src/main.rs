@@ -9,6 +9,7 @@
 
 use fasterhenry_cli::cli::{Invocation, RunArgs};
 use fasterhenry_cli::inp::{decade_sweep, ParseOptions};
+use fasterhenry_cli::materials::apply_conductivity;
 use fasterhenry_cli::outputs::{validate_destinations, Destination};
 use fasterhenry_cli::spice::{subckt_name_from_path, write_spice_subckt};
 use fasterhenry_cli::{
@@ -51,7 +52,7 @@ fn main() -> anyhow::Result<()> {
     validate_destinations(&input, &destinations).map_err(|m| anyhow::anyhow!("{m}"))?;
 
     let options = ParseOptions { fasthenry_compat };
-    let (problem, parse_warnings) =
+    let (mut problem, parse_warnings) =
         read_inputs_reporting_with(&input, options).map_err(|m| anyhow::anyhow!("{m}"))?;
     // A clause the deck states but that cannot touch the mesh (a hole or
     // contact wholly off its plane) is accepted, and said so on stderr.
@@ -63,6 +64,7 @@ fn main() -> anyhow::Result<()> {
         None => None,
     };
     let choice = solver.into();
+    let conductivity = apply_conductivity(&mut problem).map_err(|m| anyhow::anyhow!("{m}"))?;
     // Say so when the run leaves the default dense path: the two
     // paths differ in their approximations, so which one produced
     // the JSON on stdout is worth a line on stderr.
@@ -92,14 +94,25 @@ fn main() -> anyhow::Result<()> {
     for warning in &warnings {
         eprintln!("warning: {warning}");
     }
+    // Each block is additive: the result's own keys and `schema_version`
+    // are untouched, and a run with neither serializes the result directly.
     let serialized = match currents_block {
-        // Additive: the result's own keys and `schema_version` are untouched.
         Some(block) => {
             let mut value = serde_json::to_value(&result)?;
             value["currents"] = block;
+            if let Some(report) = &conductivity {
+                value["conductivity"] = serde_json::to_value(report)?;
+            }
             serde_json::to_string_pretty(&value)?
         }
-        None => serde_json::to_string_pretty(&result)?,
+        None => match &conductivity {
+            Some(report) => {
+                let mut value = serde_json::to_value(&result)?;
+                value["conductivity"] = serde_json::to_value(report)?;
+                serde_json::to_string_pretty(&value)?
+            }
+            None => serde_json::to_string_pretty(&result)?,
+        },
     };
 
     match json {
