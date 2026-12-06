@@ -21,7 +21,7 @@ different surface. For the deck, see
 
 ## The document
 
-A problem document is a JSON object with five keys:
+A problem document is a JSON object with six keys:
 
 | key | type | required | meaning |
 |---|---|---|---|
@@ -30,17 +30,20 @@ A problem document is a JSON object with five keys:
 | `discretization` | tagged object | **yes** | how each segment is cut into filaments |
 | `coupling` | object | no — defaults to coupling every pair | which conductor groups are magnetically coupled |
 | `frequencies_hz` | array of number | **yes** | the frequency sweep, hertz |
+| `conductivity` | object | no — defaults to no model | an optional temperature- and size-effect model that replaces assigned segments' `sigma` with an effective conductivity |
 
 **Unknown keys at this level are rejected** — a typo is an error, not a
 silently ignored field. The same holds everywhere else in the document: in
 `geometry`, for each node and segment, in `coupling`, inside a port object
-(see [`ports`](#ports)) and inside every `discretization` payload (see
-[Discretization](#discretization) below). A stray key anywhere is rejected,
-with the offending key named in the error.
+(see [`ports`](#ports)), inside every `discretization` payload (see
+[Discretization](#discretization) below), and in `conductivity` and in each
+of its assignment objects (see [`conductivity`](#conductivity) below). A
+stray key anywhere is rejected, with the offending key named in the error.
 
-`coupling` is the only optional key, and it is left out again when a problem
-is serialized back to JSON if it carries no group tags and truncates nothing
-— so a document written before the key existed round-trips unchanged.
+`coupling` and `conductivity` are the optional keys. `coupling` is left out
+again when a problem is serialized back to JSON if it carries no group tags
+and truncates nothing, and `conductivity` when the problem has no model — so
+a document written before either key existed round-trips unchanged.
 
 An empty `"geometry": {}` parses — both of its keys default to empty — as do
 empty `ports` and `frequencies_hz` arrays. Such a document is rejected by the
@@ -195,6 +198,67 @@ entry and means DC — the impedance is then exactly real.
 
 The CLI's `--freq FMIN_HZ FMAX_HZ NDEC` replaces this list for one run,
 log-spaced at `NDEC` points per decade, without editing the document.
+
+## `conductivity`
+
+Opt-in. Absent — the default, and always for a `.inp`/`.fh` deck — every
+segment is solved with the `sigma` it declares. Present, each segment it
+assigns is solved with an **effective conductivity** instead: its `sigma`,
+taken as the bulk value at a reference temperature, scaled to the run
+temperature and — when size effects are switched on — raised by the
+resistivity the material adds at nanoscale dimensions. The segment's own
+`sigma` is the bulk reference whatever its value; naming a material only
+selects the scattering parameters. The models, the published parameters
+behind them and their limits are in the `fasterhenry-cli` README, section
+"Conductivity model".
+
+| field | type | required | meaning |
+|---|---|---|---|
+| `temperature_k` | number | **yes** | the temperature of the run, kelvin |
+| `reference_temperature_k` | number | **yes** | the temperature each segment's `sigma` is stated at, kelvin |
+| `size_effects` | boolean | no — `false` | add the assigned material's nanoscale size effect |
+| `segments` | array | **yes** | one entry per segment, **in segment order**: an assignment object, or `null` to leave that segment's `sigma` untouched |
+
+An assignment object has two keys:
+
+| field | type | required | meaning |
+|---|---|---|---|
+| `material` | one of `cu`, `ru`, `co` | **yes** | which sourced scattering parameters apply |
+| `alpha_per_k` | number | when the temperature changes | the volume-resistivity coefficient α in K⁻¹: `ρ(T) = ρ(Tref) · [1 + α (T − Tref)]` |
+
+So a Cu line whose `sigma` is stated at 20 °C, solved at 85 °C with its size
+effect, is assigned with:
+
+```
+"conductivity": {
+  "temperature_k": 358.15,
+  "reference_temperature_k": 293.15,
+  "size_effects": true,
+  "segments": [{ "material": "cu", "alpha_per_k": 0.003947 }]
+}
+```
+
+- `segments` is **positional**, like `per_segment` above: entry *i* applies
+  to segment *i* of `geometry.segments`. A `null` entry keeps that segment's
+  σ exactly as declared.
+- With `size_effects` off and the two temperatures equal, an assignment
+  changes nothing: its segment is solved with the declared σ bit for bit,
+  whatever its material. Otherwise the effective conductivity replaces the
+  declared σ before the segment is discretized and assembled, and the result
+  JSON echoes it in a `conductivity` object
+  ([`output-formats.md`](output-formats.md)).
+- `alpha_per_k` is an input, not a looked-up constant: there is no built-in
+  table of temperature coefficients. A run temperature that differs from the
+  reference without one is an error.
+- Checked when the problem is **solved**, never silently worked around: a
+  temperature that is not a positive finite number, a missing or non-finite
+  `alpha_per_k` on a temperature change, an assignment count other than the
+  segment count, a `cu` segment too small for its expression under
+  `size_effects` (its width and height must both exceed the 39 nm mean free
+  path), or an effective resistivity that is not positive. Each is an error
+  naming the cause.
+- `material` is strict at parse time: `"al"` is an error naming it, as is a
+  typo in any other key of this section.
 
 ## Ground planes are not expressible in JSON
 
