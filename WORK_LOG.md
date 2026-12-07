@@ -11,6 +11,10 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Entries
 
+### 2026-12-07
+
+- **PR #486**: chore(loom): resync installed Loom to v0.20.101
+
 ### 2026-12-06
 
 - **PR #484**: docs: record the shipped conductivity model and #295's reopen in the roadmap
