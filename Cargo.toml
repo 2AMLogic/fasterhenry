@@ -29,6 +29,15 @@ clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 
+# Test builds are optimised: the PEEC assembly and solver tests are
+# compute-bound and ran ~8–13 min in CI at opt-level 0. A plain build
+# setting (no fast-math) that keeps debug-assertions enabled, so the
+# debug-build skips in plane_validation remain gated under `--release`.
+# No debuginfo keeps optimised test/doctest artifacts small.
+[profile.test]
+opt-level = 2
+debug = false
+
 [profile.release]
 codegen-units = 1
 lto = "fat"
