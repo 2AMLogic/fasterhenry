@@ -18,7 +18,7 @@ it is waiting on, see the "Blocked and waiting" table in
 direction behind this queue, and it is where operator-owned items are explained.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-07T02:01:38Z (snapshot; compare against live labels)_
+_Generated: 2026-12-08T18:56:50Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -71,9 +71,7 @@ _None._
 
 Issues carrying `loom:curated`.
 
-- **#295**: Conductivity models: temperature coefficient and nanoscale size effects (Fuchs–Sondheimer, Mayadas–Shatzkes) *(curated)* *(held)*
 - **#311**: site: landing page that says what it does, with proof figures, an example and a Get started page *(curated)* *(held)*
-- **#482**: Update the roadmap to reflect the conductivity model shipped in #481 *(curated)* *(held)*
 
 ## Proposed (Architect / Hermit)
 
@@ -98,7 +96,7 @@ Issues carrying `loom:curated`.
 | Held, no other bucket | 6 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 3 |
+| Curated | 1 |
 | Architect / Hermit proposals | 3 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
