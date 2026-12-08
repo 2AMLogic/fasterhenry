@@ -11,9 +11,17 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Entries
 
+### 2026-12-08
+
+- **PR #491**: chore(loom): resync installed Loom to v0.20.112
+- **PR #490**: chore(loom): resync installed Loom to v0.20.108
+
 ### 2026-12-07
 
+- **PR #489**: ci: optimize test profile and split ubuntu validation into parallel job
+- **PR #488**: chore(loom): resync installed Loom to v0.20.103
 - **PR #486**: chore(loom): resync installed Loom to v0.20.101
+- **Issue #295** (closed): Conductivity models: temperature coefficient and nanoscale size effects (Fuchs–Sondheimer, Mayadas–Shatzkes)
 
 ### 2026-12-06
 
