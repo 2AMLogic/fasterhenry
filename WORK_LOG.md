@@ -11,6 +11,11 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Entries
 
+### 2026-12-09
+
+- **PR #493**: feat(site,wasm): add 3-D WASM PEEC workbench, #311 landing page, and v0.2.0 metadata
+- **Issue #311** (closed): site: landing page that says what it does, with proof figures, an example and a Get started page
+
 ### 2026-12-08
 
 - **PR #491**: chore(loom): resync installed Loom to v0.20.112
