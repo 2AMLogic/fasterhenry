@@ -51,7 +51,7 @@ jobs:
           test -s site/dist/assets/wasm/fasterhenry_wasm.wasm
           test -s site/dist/assets/wasm/THIRD_PARTY_LICENSES.md
           # rendered docs must not leave relative .md hrefs behind
-          if grep -rEq 'href="[^h#][^"]*\.md' site/dist --include=index.html; then
+          if grep -rEq 'href="[^h#/][^"]*\.md' site/dist --include=index.html; then
             echo "relative .md href left in rendered pages"; exit 1
           fi
           test -s site/dist/assets/hero-spiral.svg
