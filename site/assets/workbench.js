@@ -457,7 +457,8 @@
     btn.addEventListener("click", () => {
       onToggle(!isActive);
       renderControls();
-      scheduleSolve();
+      if (debounceTimer) clearTimeout(debounceTimer);
+      executeSolve();
     });
     wrap.append(top, btn);
     return wrap;

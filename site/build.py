@@ -380,7 +380,9 @@ def get_started_body(hero):
         '<h2 id="install">1. Install</h2>',
         render_markdown("\n".join(install_lines), cli, seen),
         '<h2 id="first-run">2. Run your first extraction</h2>',
-        render_markdown("\n".join(usage_lines[:help_idx]), cli, seen),
+        render_markdown("\n".join(usage_lines[:help_idx]), cli, seen).replace(
+            'href="#migrating-from-fasthenry"', 'href="/fasthenry-users/#quick-answer"'
+        ),
         f'<p>Save the committed two-turn square spiral (<a href="{{{{repo}}}}/blob/main/{escape(deck_rel)}"><code>{escape(deck_rel)}</code></a>) as <code>spiral.inp</code>:</p>',
         f'<pre><code>{escape(chr(10).join(deck_lines))}\n</code></pre>',
         '<p>Sweep from 1&nbsp;MHz to 1&nbsp;GHz at 10 points per decade and write both JSON and a 1&nbsp;GHz SPICE subcircuit:</p>',

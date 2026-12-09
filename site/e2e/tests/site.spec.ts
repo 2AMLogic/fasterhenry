@@ -243,12 +243,13 @@ test("the WASM 3-D workbench solves templates in-browser and jumps inductance on
 
   // Switch to Slotted Ground Plane preset and compare Slotted vs Solid loop inductance
   await page.locator('[data-preset="plane"]').click();
+  await expect(page.locator("#wb-code-area")).toHaveValue(/\.subckt trace_slotted_gnd/, { timeout: 15000 });
   await expect(page.locator("#wb-st-state")).toHaveText(/OK \(dense\)/, { timeout: 15000 });
-  await expect(page.locator("#wb-st-rlq")).toContainText("slot", { timeout: 15000 });
   const slottedReadout = await page.locator("#wb-st-rlq").innerText();
   const slottedL = Number(slottedReadout.match(/L_loop ([\d.]+) nH/)![1]);
 
   await page.locator(".wb-toggle-btn").click();
+  await expect(page.locator("#wb-code-area")).toHaveValue(/\.subckt trace_solid_gnd/, { timeout: 15000 });
   await expect(page.locator("#wb-st-state")).toHaveText(/OK \(dense\)/, { timeout: 15000 });
   const solidReadout = await page.locator("#wb-st-rlq").innerText();
   const solidL = Number(solidReadout.match(/L_loop ([\d.]+) nH/)![1]);
