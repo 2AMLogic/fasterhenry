@@ -5,16 +5,22 @@ Run with:
     cd tools && python3 -m unittest test_gallery_figures
 """
 
+import contextlib
+import copy
+import io
 import json
 import pathlib
 import re
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "site"))
 
 import gallery_figures
+import gen_hero
 import render
 
 
@@ -101,6 +107,48 @@ class FigureTests(unittest.TestCase):
 
     def test_title_is_escaped(self) -> None:
         self.assertIn("t &amp; u", gallery_figures.svg(self.entry([0.05 + i * 1e-3 for i in range(31)])))
+
+
+class HeroFigureTests(unittest.TestCase):
+    """The landing-page hero figure is the Gallery's spiral entry drawn on fixed axes."""
+
+    def regenerate(self, entries, hero_svg) -> int:
+        """Run main() --no-run on `entries`, writing the gallery to a temporary directory and
+        the hero figure to `hero_svg`. Returns the exit code."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp)
+            (out / "gallery.json").write_text(json.dumps(
+                {"machine": {"cpu_count": 2, "platform": "p", "runs_per_deck": 3}, "entries": entries}))
+            with (mock.patch.object(gallery_figures, "OUT", out),
+                  mock.patch.object(gallery_figures, "HERO_SVG", hero_svg),
+                  mock.patch.object(sys, "argv", ["gallery_figures.py", "--no-run"]),
+                  contextlib.redirect_stderr(io.StringIO()),
+                  self.assertRaises(SystemExit) as cm):
+                gallery_figures.main()
+            return cm.exception.code
+
+    def test_regenerating_the_gallery_rewrites_the_committed_hero_figure(self) -> None:
+        data = json.loads((ROOT / "site/assets/gallery/gallery.json").read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            hero_svg = pathlib.Path(tmp) / "hero-spiral.svg"
+            self.assertEqual(self.regenerate(data["entries"], hero_svg), 0)
+            spiral, = [e for e in data["entries"] if e["id"] == gen_hero.ENTRY]
+            # README.md embeds site/assets/hero-spiral.svg: it is the same series as the card, so
+            # one regeneration updates both
+            self.assertEqual(hero_svg.read_text(), gen_hero.figure(spiral, standalone=True) + "\n")
+            self.assertEqual(hero_svg.read_text(), (ROOT / "site/assets/hero-spiral.svg").read_text())
+
+    def test_a_failed_spiral_deck_leaves_the_committed_hero_figure_untouched(self) -> None:
+        entries = copy.deepcopy(json.loads((ROOT / "site/assets/gallery/gallery.json").read_text())["entries"])
+        spiral, = [e for e in entries if e["id"] == gen_hero.ENTRY]
+        for k in ("series", "counts", "ports", "fasterhenry_version", "wall_time_s", "wall_time_runs"):   # a failed run has no result
+            spiral.pop(k)
+        spiral.update(status="failed", error="parse error <x>")
+        with tempfile.TemporaryDirectory() as tmp:
+            hero_svg = pathlib.Path(tmp) / "hero-spiral.svg"
+            hero_svg.write_text("the figure of the last good run")
+            self.assertEqual(self.regenerate(entries, hero_svg), 1)
+            self.assertEqual(hero_svg.read_text(), "the figure of the last good run")
 
 
 class GalleryPageTests(unittest.TestCase):

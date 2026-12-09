@@ -6,7 +6,8 @@
 Pages are site/pages/*.html fragments carrying `<!-- title: ... -->` and
 `<!-- description: ... -->` headers; layout.html wraps them. `index.html`
 becomes /index.html, any other `name.html` becomes /name/index.html. The hero
-figure data under site/assets/ is committed (regenerate: site/gen_hero.py);
+figure is drawn from the Gallery's committed `spiral` entry
+(site/assets/gallery/gallery.json, regenerate: tools/gallery_figures.py);
 charts are drawn by site/charts.py and inlined so they follow the page theme.
 
 NAV is the whole navigation. A listed page whose fragment does not exist yet
@@ -419,8 +420,23 @@ def crate_version():
     return m.group(1) if m else sys.exit("Cargo.toml: no version found")
 
 
+def hero_data(entries):
+    """The landing page's hero data: the Gallery's `spiral` entry (the committed output
+    of tools/gallery_figures.py) in the shape the landing page reads. One solver run
+    feeds the Gallery and the hero, so the two cannot drift apart."""
+    e = next((e for e in entries if e["id"] == gen_hero.ENTRY), None)
+    if e is None or e.get("status") != "ok":
+        sys.exit(f"gallery.json: no successful '{gen_hero.ENTRY}' entry; the landing-page hero figure is drawn from it")
+    return {"deck": e["deck"], "command": e["command"], "fasterhenry_version": e["fasterhenry_version"],
+            "filaments": e["counts"]["filaments"], "series": e["series"]}
+
+
 def main():
-    hero = json.loads((SITE / "assets/hero-spiral.json").read_text())
+    # One solver run feeds the Gallery and the hero: both read the committed output of
+    # tools/gallery_figures.py. Benchmarks are rendered from docs/benchmarks.md, the
+    # scaling plot drawn from its own table.
+    gallery = json.loads((SITE / "assets/gallery/gallery.json").read_text())
+    hero = hero_data(gallery["entries"])
     validation_md = (ROOT / "docs/validation.md").read_text()
     bench_md = (ROOT / "docs/benchmarks.md").read_text()
     spiral_deck = (ROOT / hero["deck"]).read_text()
@@ -439,9 +455,7 @@ def main():
         "worker_hash": sha256_short(SITE / "assets/workbench-worker.js"),
         "wasm_hash": sha256_short(SITE / "assets/wasm/fasterhenry_wasm.wasm"),
     }
-    # Gallery: committed output of tools/gallery_figures.py. Benchmarks: rendered
-    # from docs/benchmarks.md, scaling plot drawn from its own table.
-    subs["gallery_body"] = render.gallery_body(json.loads((SITE / "assets/gallery/gallery.json").read_text()))
+    subs["gallery_body"] = render.gallery_body(gallery)
     subs["benchmarks_body"], scaling_svg = render.benchmarks_body(bench_md)
     subs["fasthenry_users_body"] = fasthenry_users_body()
     subs["validation_body"] = render.validation_body(validation_md, bench_md, render_markdown)
@@ -480,6 +494,10 @@ def main():
         target.write_text(out)
     shutil.copy(SITE / "site.css", DIST / "site.css")
     shutil.copytree(SITE / "assets", DIST / "assets")
+    # The hero URLs stay where they are published (README image, site.yml check). Both
+    # files are written from the Gallery entry, so dist ships no separately run copy.
+    (DIST / "assets/hero-spiral.json").write_text(json.dumps(hero, indent=2) + "\n")
+    (DIST / "assets/hero-spiral.svg").write_text(gen_hero.figure(hero, standalone=True) + "\n")
     # Ship THIRD_PARTY_LICENSES.md at the site root and beside the WASM binary (Apache-2.0 §4(a)).
     shutil.copy(ROOT / "THIRD_PARTY_LICENSES.md", DIST / "THIRD_PARTY_LICENSES.md")
     shutil.copy(ROOT / "THIRD_PARTY_LICENSES.md", DIST / "assets/wasm/THIRD_PARTY_LICENSES.md")
