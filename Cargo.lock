@@ -278,6 +278,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fasterhenry-wasm"
+version = "0.2.0"
+dependencies = [
+ "fasterhenry",
+ "fasterhenry-cli",
+ "num-complex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "glam"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

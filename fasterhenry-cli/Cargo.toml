@@ -4,6 +4,7 @@ description = "Command-line front end for fasterhenry: FastHenry-format .inp dec
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+homepage.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 documentation = "https://docs.rs/fasterhenry"

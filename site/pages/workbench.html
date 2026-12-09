@@ -1,0 +1,127 @@
+<!-- title: Workbench: fasterhenry -->
+<!-- description: Client-side Rust to WebAssembly PEEC resistance/inductance and 3-D filament current-crowding (|J|) workbench for spirals, coupled busbars, slotted ground planes and nanoscale interconnects. -->
+<div class="wb-header-row">
+  <div>
+    <h1>PEEC &amp; 3-D current-crowding workbench</h1>
+    <p class="wb-sub">Live client-side Rust &rarr; WebAssembly PEEC solver (<code>fasterhenry {{version}}</code>, <code>#![forbid(unsafe_code)]</code>). Runs entirely in a browser Web Worker.</p>
+  </div>
+</div>
+
+<div class="wb-shell" id="wb-root" data-wasm-url="/assets/wasm/fasterhenry_wasm.wasm?v={{wasm_hash}}" data-worker-url="/assets/workbench-worker.js?v={{worker_hash}}">
+  <div class="wb-tabs" role="tablist" aria-label="Geometry templates">
+    <button type="button" role="tab" class="wb-tab is-active" aria-selected="true" data-preset="spiral">1 &middot; Square Spiral</button>
+    <button type="button" role="tab" class="wb-tab" aria-selected="false" data-preset="busbar">2 &middot; Coupled Busbar</button>
+    <button type="button" role="tab" class="wb-tab" aria-selected="false" data-preset="plane">3 &middot; Slotted Ground Plane</button>
+    <button type="button" role="tab" class="wb-tab" aria-selected="false" data-preset="nanoscale">4 &middot; Nanoscale Interconnect</button>
+    <button type="button" role="tab" class="wb-tab" aria-selected="false" data-preset="custom">5 &middot; .inp Deck / Drop</button>
+  </div>
+
+  <div class="wb-controls-bar">
+    <div class="wb-params" id="wb-params" aria-label="Geometry parameters"></div>
+    <div class="wb-freq-box">
+      <div class="wb-freq-top">
+        <label for="wb-freq-idx" class="wb-label">Frequency cursor</label>
+        <span class="wb-freq-readout" id="wb-freq-val">1.00 GHz</span>
+      </div>
+      <input type="range" id="wb-freq-idx" min="0" max="18" step="1" value="14" aria-label="Frequency sweep cursor">
+      <div class="wb-freq-pills" aria-label="Quick frequency jump">
+        <button type="button" class="wb-pill" data-fidx="0">100 kHz</button>
+        <button type="button" class="wb-pill" data-fidx="4">1 MHz</button>
+        <button type="button" class="wb-pill" data-fidx="8">10 MHz</button>
+        <button type="button" class="wb-pill" data-fidx="11">100 MHz</button>
+        <button type="button" class="wb-pill is-on" data-fidx="15">1 GHz</button>
+        <button type="button" class="wb-pill" data-fidx="18">10 GHz</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="wb-telemetry" id="wb-telemetry" role="status" aria-live="polite">
+    <span class="wb-stat"><span class="wb-k">STATUS</span><strong id="wb-st-state">Initializing WASM&hellip;</strong></span>
+    <span class="wb-stat"><span class="wb-k">MESH</span><strong id="wb-st-mesh">&mdash;</strong></span>
+    <span class="wb-stat"><span class="wb-k">SOLVE</span><strong id="wb-st-time">&mdash;</strong></span>
+    <span class="wb-stat"><span class="wb-k">EXTRACTED @ f</span><strong id="wb-st-rlq">&mdash;</strong></span>
+    <span class="wb-stat"><span class="wb-k">PEAK |J| &middot; &delta;(f)</span><strong id="wb-st-jpeak">&mdash;</strong></span>
+    <span class="wb-stat"><span class="wb-k">POWER &Delta;</span><strong id="wb-st-pbal">&mdash;</strong></span>
+  </div>
+
+  <div class="wb-error" id="wb-error" hidden></div>
+
+  <div class="wb-stage">
+    <div class="wb-panel wb-panel-3d">
+      <div class="wb-panel-head">
+        <span class="wb-panel-title">3-D FILAMENT CURRENT DENSITY <code>|J|</code> (A/m&sup2;)</span>
+        <div class="wb-cam-bar">
+          <button type="button" class="wb-mini" data-cam="iso">Iso</button>
+          <button type="button" class="wb-mini" data-cam="top">Top XY</button>
+          <button type="button" class="wb-mini" data-cam="side">Side XZ</button>
+          <button type="button" class="wb-mini" data-cam="cross">Cross YZ</button>
+          <button type="button" class="wb-mini is-on" id="wb-zscale-btn" title="Exaggerate vertical Z thickness for thin-foil legibility">Z&times;4</button>
+          <button type="button" class="wb-mini is-on" id="wb-arrows-btn" title="Show instantaneous current flow vectors">Flow &rarr;</button>
+        </div>
+      </div>
+      <div class="wb-canvas-wrap wb-3d-wrap">
+        <canvas id="wb-canvas-3d" width="760" height="470" aria-label="Interactive 3-D PEEC filament current-density viewport"></canvas>
+        <div class="wb-hud" id="wb-hud">Drag to orbit &middot; Scroll to zoom &middot; Hover filament to inspect</div>
+        <div class="wb-cbar">
+          <span id="wb-jmin">0</span>
+          <span class="wb-cbar-grad" aria-hidden="true"></span>
+          <span id="wb-jmax">&mdash; A/m&sup2;</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="wb-right-col">
+      <div class="wb-panel">
+        <div class="wb-panel-head">
+          <span class="wb-panel-title" id="wb-vna-title">VNA IMPEDANCE SWEEP &middot; 100 kHz &ndash; 10 GHz</span>
+          <span class="wb-panel-hint">Click/drag plot to scrub <em>f</em></span>
+        </div>
+        <div class="wb-canvas-wrap">
+          <canvas id="wb-canvas-vna" width="540" height="275" aria-label="Frequency response plot of inductance, resistance and quality factor or coupling"></canvas>
+        </div>
+      </div>
+
+      <div class="wb-panel">
+        <div class="wb-panel-head">
+          <span class="wb-panel-title" id="wb-xsec-title">2-D CROSS-SECTION CROWDING <code>|J(u, z)|</code></span>
+          <span class="wb-panel-hint" id="wb-xsec-meta">&mdash;</span>
+        </div>
+        <div class="wb-canvas-wrap">
+          <canvas id="wb-canvas-xsec" width="540" height="175" aria-label="2-D conductor cross-section filament current-density heatmap"></canvas>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="wb-export-bar">
+    <div class="wb-export-tabs" role="tablist" aria-label="Artifact preview">
+      <button type="button" class="wb-mini is-on" data-out="spice">ngspice <code>.subckt</code></button>
+      <button type="button" class="wb-mini" data-out="inp">FastHenry <code>.inp</code> deck</button>
+      <button type="button" class="wb-mini" data-out="json"><code>fasterhenry</code> JSON</button>
+    </div>
+    <div class="wb-export-actions">
+      <button type="button" class="wb-btn" id="wb-copy-btn">Copy active</button>
+      <button type="button" class="wb-btn" id="wb-dl-spice">Download <code>.cir</code></button>
+      <button type="button" class="wb-btn" id="wb-dl-inp">Download <code>.inp</code></button>
+      <button type="button" class="wb-btn" id="wb-dl-json">Download <code>.json</code></button>
+    </div>
+  </div>
+
+  <div class="wb-editor-wrap" id="wb-dropzone">
+    <div class="wb-editor-head">
+      <span id="wb-out-label">Lumped <code>ngspice</code> subcircuit stamp at cursor frequency (exact <code>R + j&omega;L</code> via coupled inductors &amp; <code>H</code> transimpedances)</span>
+      <div class="wb-editor-controls">
+        <label class="wb-chk"><input type="checkbox" id="wb-compat-chk" checked> <code>--fasthenry-compat</code></label>
+        <label class="wb-file-btn">Load <code>.inp</code> / <code>.json</code><input type="file" id="wb-file-input" accept=".inp,.fh,.json,.txt" hidden></label>
+        <button type="button" class="wb-btn wb-btn-accent" id="wb-run-deck-btn" hidden>Solve edited deck (&cmd;&crarr;)</button>
+      </div>
+    </div>
+    <textarea id="wb-code-area" class="wb-code" spellcheck="false" rows="11" aria-label="Generated SPICE subcircuit, FastHenry deck or JSON output" readonly></textarea>
+  </div>
+
+  <div class="wb-foot">
+    <span>Engine: <code>fasterhenry {{version}}</code> compiled to <code>wasm32-wasip1</code> &middot; clean-room MIT</span>
+    <span>Binary attribution (Apache-2.0 &sect;4(a)): <a href="/THIRD_PARTY_LICENSES.md"><code>THIRD_PARTY_LICENSES.md</code></a></span>
+  </div>
+</div>
+<script src="/assets/workbench.js?v={{workbench_js_hash}}" defer></script>

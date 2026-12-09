@@ -34,12 +34,18 @@ def pct(a, b):
 
 
 def result_line(e):
-    """R and L at the two ends of the sweep, with their relative change, from the series."""
+    """R and L at the two ends of the sweep (plus mutual L12 and k on multi-port decks), from the series."""
     s = e["series"]
     r0, r1, l0, l1 = s[0]["r_ohm"] * 1e3, s[-1]["r_ohm"] * 1e3, s[0]["l_h"] * 1e9, s[-1]["l_h"] * 1e9
     f = lambda hz: f'{hz / 1e6:g}&nbsp;MHz' if hz < 1e9 else f'{hz / 1e9:g}&nbsp;GHz'
-    return (f'R {r0:.4g} to {r1:.4g}&nbsp;m&Omega; ({pct(r0, r1)}), L {l0:.4g} to {l1:.4g}&nbsp;nH ({pct(l0, l1)}), '
-            f'from {f(s[0]["f_hz"])} to {f(s[-1]["f_hz"])}')
+    line = f'R {r0:.4g} to {r1:.4g}&nbsp;m&Omega; ({pct(r0, r1)}), L {l0:.4g} to {l1:.4g}&nbsp;nH ({pct(l0, l1)})'
+    ms = e.get("mutual_series")
+    if ms:
+        m0, m1 = ms[0]["l12_h"] * 1e9, ms[-1]["l12_h"] * 1e9
+        k0, k1 = ms[0]["k"], ms[-1]["k"]
+        k_txt = f"k&nbsp;{k0:.3f}" if abs(k1 - k0) < 5e-4 else f"k&nbsp;{k0:.3f}&rarr;{k1:.3f}"
+        line += f', L<sub>12</sub> {m0:.4g} to {m1:.4g}&nbsp;nH ({k_txt})'
+    return f'{line}, from {f(s[0]["f_hz"])} to {f(s[-1]["f_hz"])}'
 
 
 def _gf():
@@ -74,6 +80,7 @@ def gallery_body(data):
     out = ['<p class="lede">Each card is a deck committed in this repository, run through fasterhenry, '
            'with its conductors drawn from the deck itself.</p>',
            '<ul class="cards">']
+    WB_PRESET = {"spiral": "spiral", "twobar": "busbar", "plane_fasthenry": "plane"}
     for e in (e for e in entries if not e.get("variant_of")):
         group = [e] + variants.get(e["id"], [])
         out.append(f'<li class="card" id="{escape(e["id"])}">\n<h2>{escape(e["title"])}</h2>')
@@ -86,8 +93,10 @@ def gallery_body(data):
             c = e["counts"]
             out.append(f'<p class="result">{result_line(e)}</p>')
             out.append(f'<div class="fig">{rl_inline(e)}</div>')
+            wb_link = (f' &middot; <a href="/workbench/?preset={WB_PRESET[e["id"]]}">Open in 3-D Workbench</a>'
+                       if e["id"] in WB_PRESET else "")
             out.append(f'<p class="stats">{c["filaments"]} filaments &middot; {e["ports"]} port(s) &middot; '
-                       f'wall time {e["wall_time_s"] * 1e3:.1f}&nbsp;ms</p>')
+                       f'wall time {e["wall_time_s"] * 1e3:.1f}&nbsp;ms{wb_link}</p>')
         out.append('<details><summary>Deck and command</summary>')
         if e["status"] == "ok":
             out.append(f'<p>Standalone figures: <a href="/assets/gallery/{escape(e["id"])}.svg">R and L</a>, '
@@ -107,9 +116,11 @@ def gallery_body(data):
     out.append(f'<p>These are small fixtures{size}, chosen to be readable rather than large. '
                'For how run time scales to bigger problems, see <a href="/benchmarks/">Benchmarks</a>.</p>')
     out.append('<h2 id="about">About these figures</h2>')
-    out.append(f'<p>Every figure is the output of <code>tools/gallery_figures.py</code> run on a deck committed in '
+    versions = sorted({e.get("fasterhenry_version") for e in entries if e.get("fasterhenry_version")})
+    ver_note = f" (fasterhenry {escape(versions[0])})" if len(versions) == 1 else ""
+    out.append(f'<p>Every figure is the output of <code>tools/gallery_figures.py</code>{ver_note} run on a deck committed in '
                f'<a href="{BLOB}/fasterhenry-cli/tests/data">fasterhenry-cli/tests/data</a>. Plots show port 1&rsquo;s '
-               f'self-impedance, 1&nbsp;MHz to 1&nbsp;GHz, 10 points per decade. The vertical axes span at least 20% of '
+               f'self-impedance (and mutual coupling L<sub>12</sub> / <em>k</em> on two-port decks), 1&nbsp;MHz to 1&nbsp;GHz, 10 points per decade. The vertical axes span at least 20% of '
                f'the plotted value, so a change of a fraction of a percent is not drawn as a large one; the change is '
                f'also stated in the line above each plot. No FastHenry curve is overlaid on any entry: '
                f'this repository does not commit FastHenry output.</p>')
@@ -398,3 +409,91 @@ def validation_body(md, bench_md, render_markdown):
              f'The spiral impedance row is an operator-run FastHenry measurement, recorded with its scope in the Accuracy section of '
              f'<a href="{BLOB}/docs/benchmarks.md#accuracy-the-replacement-claim"><code>docs/benchmarks.md</code></a>.</p></details>')
     return "\n".join(o)
+
+
+# ---- landing-page proof strip & example (#311) ------------------------------
+
+def proof_strip(validation_md, bench_md):
+    """Build-time proof strip parsed from committed docs/validation.md and
+    docs/benchmarks.md. Raises KeyError if any source table or figure is missing."""
+    acc_rows = find_table(section(bench_md, "Accuracy"), "deck")[1]
+    spiral_fh = find_row(acc_rows, "spiral")
+    fh_freq = plain_cell(spiral_fh[1])
+    fh_rel = plain_cell(spiral_fh[2])
+    if not fh_rel or not fh_freq:
+        raise KeyError("empty FastHenry spiral accuracy figure")
+
+    sc_hd, sc_rows = find_table(section(bench_md, "Scaling: dense vs pFFT"), "filaments")
+    if not sc_rows:
+        raise KeyError("empty scaling table")
+    last = sc_rows[-1]
+    sc_fil = plain_cell(last[sc_hd.index("filaments")])
+    sc_it_s = plain_cell(last[sc_hd.index("iterative s")])
+    sc_it_pk = plain_cell(last[sc_hd.index("iterative peak")])
+    if number(sc_fil) is None or number(sc_it_s) is None or not sc_it_pk:
+        raise KeyError("missing iterative scaling figures")
+
+    comp = find_table(section(validation_md, "Measured"), "comparison")[1]
+    pypeec_meas = plain_cell(find_row(comp, "L vs PyPEEC")[2])
+    green_meas = plain_cell(find_row(comp, "L vs Greenhouse")[2])
+    if not pypeec_meas or not green_meas:
+        raise KeyError("empty PyPEEC/Greenhouse validation figure")
+
+    planes = section(validation_md, "Ground planes")
+    slot_row = find_row(find_table(planes, "quantity")[1], "ΔL (slot)")
+    slot_meas = capture(r"^([\d.]+ %)", plain_cell(slot_row[3]))
+
+    acc_slug = mdinline.slug("Accuracy against FastHenry", set())
+    scale_slug = mdinline.slug("Scaling: dense vs pFFT + GMRES", set())
+
+    items = [
+        (f"/benchmarks/#{acc_slug}", fh_rel,
+         f"relative |&Delta;Z| vs FastHenry on spiral.inp at {escape(fh_freq)} (operator-run)"),
+        (f"/benchmarks/#{scale_slug}", f"{escape(sc_fil)} filaments",
+         f"pFFT + GMRES in {escape(sc_it_s)} s &middot; {escape(sc_it_pk)} peak RSS, 1 thread"),
+        ("/validation/#what-was-checked", escape(pypeec_meas),
+         f"spiral L vs PyPEEC 5.8.0 ({escape(green_meas)} vs Greenhouse closed form)"),
+        ("/validation/#what-was-checked", escape(slot_meas),
+         "slotted-plane &Delta;L vs independent 5 &mu;m PyPEEC voxel solve"),
+    ]
+    out = ['<ul class="proof-strip" aria-label="Validation and scaling proof figures">']
+    for href, big, qual in items:
+        out.append(f'<li><a href="{href}"><strong class="proof-num">{big}</strong>'
+                   f'<span class="proof-qual">{qual}</span></a></li>')
+    out.append("</ul>")
+    return "\n".join(out)
+
+
+def hero_example(deck_text, hero_data):
+    """Input -> command -> output HTML built from committed spiral.inp and hero-spiral.json."""
+    body_lines = [ln for ln in deck_text.splitlines() if ln.strip() and not ln.lstrip().startswith("*")]
+    if not body_lines or body_lines[-1].strip().lower() != ".end":
+        raise KeyError("spiral.inp body missing .end")
+    series = hero_data["series"]
+    first, last = series[0], series[-1]
+    excerpt = (
+        '{\n'
+        f'  "deck": "{hero_data["deck"]}",\n'
+        f'  "fasterhenry_version": "{hero_data["fasterhenry_version"]}",\n'
+        f'  "filaments": {hero_data["filaments"]},\n'
+        '  "series": [\n'
+        f'    {{"f_hz": {first["f_hz"]:.1e}, "r_ohm": {first["r_ohm"]:.6f}, "l_h": {first["l_h"]:.6e}}},\n'
+        f'    /* … {len(series) - 2} intermediate sweep points … */\n'
+        f'    {{"f_hz": {last["f_hz"]:.1e}, "r_ohm": {last["r_ohm"]:.6f}, "l_h": {last["l_h"]:.6e}}}\n'
+        '  ]\n'
+        '}'
+    )
+    return "\n".join([
+        '<div class="io-step">',
+        f'<p class="io-label">1. FastHenry deck &mdash; <a href="{BLOB}/{escape(hero_data["deck"])}"><code>{escape(hero_data["deck"])}</code></a></p>',
+        f'<pre><code>{escape(chr(10).join(body_lines))}\n</code></pre>',
+        '</div>',
+        '<div class="io-step">',
+        '<p class="io-label">2. Run the sweep</p>',
+        f'<pre><code>{escape(hero_data["command"])}\n</code></pre>',
+        '</div>',
+        '<div class="io-step">',
+        '<p class="io-label">3. Extracted JSON excerpt (<a href="/assets/hero-spiral.json"><code>hero-spiral.json</code></a>)</p>',
+        f'<pre><code>{escape(excerpt)}\n</code></pre>',
+        '</div>',
+    ])

@@ -18,8 +18,14 @@ enforces this over every published document.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
 ### Added
 
+- `homepage = "https://fasterhenry.org"` added to workspace crate manifests for
+  crates.io discovery, alongside the `fasterhenry-wasm` (`wasm32-wasip1`,
+  `publish = false`) in-browser PEEC & 3-D current-crowding workbench at
+  <https://fasterhenry.org/workbench/>.
 - Every PyPEEC validation reference now declares the geometry it solved,
   and every gate checks it before comparing an impedance (issue #369).
   Each fixture gated in `docs/validation.md` is defined twice — once by the
@@ -127,54 +133,6 @@ enforces this over every published document.
   [`docs/input-format.md`](https://github.com/2AMLogic/fasterhenry/blob/main/docs/input-format.md)
   and
   [`docs/output-formats.md`](https://github.com/2AMLogic/fasterhenry/blob/main/docs/output-formats.md).
-
-### Changed
-
-- `Coupling::validate` and `Coupling::truncation_warnings` no longer resolve
-  groups for a coupling that declares no pairs — `Coupling::all_pairs`, and
-  a JSON document with `segment_groups` but no `couples` (issue #431). Such
-  a coupling ignores its group names, so the only error it can produce is
-  `SegmentCountMismatch`; both methods now check that alone and return. The
-  dense assembly calls the warning path before discretizing, and resolving
-  built a groups-squared coupled table only to drop it, so 1,000 distinct
-  tags cost a million-entry table and a transitivity walk per call — now a
-  length comparison. A coupling that declares pairs, including an explicitly
-  empty list, keeps the full validation and warning path, and
-  `Coupling::pair_mask` is unchanged.
-- JSON problem documents: unknown keys are now rejected **everywhere** in the
-  document (issue #365, completing the pass #12 started). `Port` and the four
-  discretization payload structs (`Subdivision`, `Grading`, `AxisGrading`,
-  `SkinDepthGrading`) gain `#[serde(deny_unknown_fields)]`, joining
-  `Problem`, `Node`, `Segment`, `SegmentDef`, `GeometryParts` and `Coupling`.
-  **Breaking wire-format change**: a document that parses today can become an
-  error — an unknown key inside a `ports` entry or inside a `discretization`
-  payload (`uniform`, `per_segment`, `graded`, `skin_depth`,
-  `per_segment_graded`) is now rejected instead of silently ignored. Two
-  consequences beyond the raw rejection: a misspelled optional port key
-  (`"nmae"`) is an error naming the typo, where it previously left the port
-  silently unnamed; and a misspelled required port key (`"positiv"`) is
-  reported as ``unknown field `positiv` `` at the typo's own position, where
-  it previously surfaced as ``missing field `positive` `` at the end of the
-  object. The input format is documented in
-  [docs/input-format.md](https://github.com/2AMLogic/fasterhenry/blob/main/docs/input-format.md).
-
-### Removed
-
-- Ten never-called public accessor methods, removed from the library API
-  under the 0.x break licence (issue #359): `Coupling::segment_groups`,
-  `Coupling::declared_couples`, `IterativeSystem::ports`,
-  `IterativeSystem::gmres_params`, `MeshSystem::ports`, `PairMask::all`,
-  `PairMask::groups`, `PairMask::len`, `PairMask::is_empty` and
-  `PairMask::keeps_everything`. Each was a one-line getter (or, for
-  `PairMask::all`, a convenience constructor) over state the caller already
-  holds, and no caller in this repository — library, CLI, tests, benches or
-  docs — ever called one. Their removal takes nothing with it: the masked
-  assembly path still reads the stored ports and GMRES parameters, and
-  `PairMask::keeps`, `kept_pairs` and `total_pairs` remain.
-
-## [0.2.0] - 2026-11-06
-
-### Added
 
 - Deck reader: under `--fasthenry-compat`, a diagonal `contact trace` is
   accepted (issue #157) and refined as its bounding box padded by `3w/2`,
@@ -515,6 +473,33 @@ enforces this over every published document.
 
 ### Changed
 
+- `Coupling::validate` and `Coupling::truncation_warnings` no longer resolve
+  groups for a coupling that declares no pairs — `Coupling::all_pairs`, and
+  a JSON document with `segment_groups` but no `couples` (issue #431). Such
+  a coupling ignores its group names, so the only error it can produce is
+  `SegmentCountMismatch`; both methods now check that alone and return. The
+  dense assembly calls the warning path before discretizing, and resolving
+  built a groups-squared coupled table only to drop it, so 1,000 distinct
+  tags cost a million-entry table and a transitivity walk per call — now a
+  length comparison. A coupling that declares pairs, including an explicitly
+  empty list, keeps the full validation and warning path, and
+  `Coupling::pair_mask` is unchanged.
+- JSON problem documents: unknown keys are now rejected **everywhere** in the
+  document (issue #365, completing the pass #12 started). `Port` and the four
+  discretization payload structs (`Subdivision`, `Grading`, `AxisGrading`,
+  `SkinDepthGrading`) gain `#[serde(deny_unknown_fields)]`, joining
+  `Problem`, `Node`, `Segment`, `SegmentDef`, `GeometryParts` and `Coupling`.
+  **Breaking wire-format change**: a document that parses today can become an
+  error — an unknown key inside a `ports` entry or inside a `discretization`
+  payload (`uniform`, `per_segment`, `graded`, `skin_depth`,
+  `per_segment_graded`) is now rejected instead of silently ignored. Two
+  consequences beyond the raw rejection: a misspelled optional port key
+  (`"nmae"`) is an error naming the typo, where it previously left the port
+  silently unnamed; and a misspelled required port key (`"positiv"`) is
+  reported as ``unknown field `positiv` `` at the typo's own position, where
+  it previously surfaced as ``missing field `positive` `` at the end of the
+  object. The input format is documented in
+  [docs/input-format.md](https://github.com/2AMLogic/fasterhenry/blob/main/docs/input-format.md).
 - CLI `--spice`: the subcircuit name derived from the input file's stem
   is normalized to one ASCII `[A-Za-z0-9_]` token (every other character,
   including whitespace, newlines, punctuation and non-ASCII, becomes `_`;
@@ -734,6 +719,20 @@ enforces this over every published document.
   on purpose. They are closed choices, and when a new solve path arrives the
   code that dispatches on it should fail to compile rather than fall through
   a wildcard.
+
+### Removed
+
+- Ten never-called public accessor methods, removed from the library API
+  under the 0.x break licence (issue #359): `Coupling::segment_groups`,
+  `Coupling::declared_couples`, `IterativeSystem::ports`,
+  `IterativeSystem::gmres_params`, `MeshSystem::ports`, `PairMask::all`,
+  `PairMask::groups`, `PairMask::len`, `PairMask::is_empty` and
+  `PairMask::keeps_everything`. Each was a one-line getter (or, for
+  `PairMask::all`, a convenience constructor) over state the caller already
+  holds, and no caller in this repository — library, CLI, tests, benches or
+  docs — ever called one. Their removal takes nothing with it: the masked
+  assembly path still reads the stored ports and GMRES parameters, and
+  `PairMask::keeps`, `kept_pairs` and `total_pairs` remain.
 
 ## [0.1.1] - 2026-09-27
 

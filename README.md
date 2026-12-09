@@ -5,6 +5,23 @@ circuit) extraction of resistance and inductance of 3-D conductor geometries:
 spirals, busbars, bond wires, on-chip interconnect. FastHenry's problem class,
 none of its code, and built for today's hardware (portable SIMD, all cores).
 
+![R(f) and L(f) of a 2-turn square spiral extracted by fasterhenry](site/assets/hero-spiral.svg)
+
+## Quick start
+
+```bash
+cargo install fasterhenry-cli
+
+# Extract R(f) and L(f) from a FastHenry .inp deck -> JSON + MAT v4 + 1 GHz ngspice .subckt
+fasterhenry run fasterhenry-cli/tests/data/spiral.inp \
+  --freq 1e6 1e9 10 --json spiral.json --spice spiral.cir --spice-freq 1e9
+
+# Stream per-filament 3-D current density |J| (A/m^2) and power balance
+fasterhenry run fasterhenry-cli/tests/data/spiral.inp --currents currents.csv --json out.json
+```
+
+Try it live in your browser (client-side Rust &rarr; WebAssembly PEEC + 3-D `|J|` current-crowding viewport, `.inp` editor, and 1-click `ngspice .subckt` export): **<https://fasterhenry.org/workbench/>** &middot; Docs &amp; benchmarks: **<https://fasterhenry.org/>**
+
 ## Vision
 
 FastHenry (MIT RLE, 1994) is still the reference tool for frequency-dependent
@@ -120,8 +137,9 @@ cross-validation behind the "replacement" claim.
 
 | crate | what |
 |---|---|
-| `fasterhenry` | the library: geometry, filaments, kernels, assembly, solve |
-| `fasterhenry-cli` | `fasterhenry` binary: `.inp`/JSON in; JSON, MAT v4 `Zc.mat` or SPICE out |
+| `fasterhenry` | the library: geometry, filaments, kernels, assembly, solve, filament currents |
+| `fasterhenry-cli` | `fasterhenry` binary: `.inp`/JSON in; JSON, MAT v4 `Zc.mat`, SPICE `.subckt` or currents CSV out |
+| `fasterhenry-wasm` | unpublished `wasm32-wasip1` entry point powering <https://fasterhenry.org/workbench/> |
 
 ## Development
 
