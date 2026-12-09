@@ -1,5 +1,6 @@
 """Tests for the markdown renderer in build.py. Run: python3 -m unittest discover -s site"""
-import re, subprocess, sys, unittest
+import json, re, subprocess, sys, unittest
+from html import escape
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -194,6 +195,22 @@ class BuiltPages(unittest.TestCase):
         for _, slug in build.NAV:
             self.assertIn(f'href="/{slug}/"', html)
         self.assertNotIn('rel="next"', html)
+
+    def test_hero_assets_and_caption_come_from_the_gallery_entry(self):
+        import gen_hero
+        entries = json.loads((build.SITE / "assets/gallery/gallery.json").read_text())["entries"]
+        spiral, = [e for e in entries if e["id"] == "spiral"]
+        served = json.loads((build.DIST / "assets/hero-spiral.json").read_text())
+        for k, v in (("deck", spiral["deck"]), ("command", spiral["command"]),
+                     ("fasterhenry_version", spiral["fasterhenry_version"]),
+                     ("filaments", spiral["counts"]["filaments"]), ("series", spiral["series"])):
+            self.assertEqual(served[k], v, k)
+        self.assertEqual(sorted(served), ["command", "deck", "fasterhenry_version", "filaments", "series"])
+        self.assertEqual((build.DIST / "assets/hero-spiral.svg").read_text(),
+                         gen_hero.figure(spiral, standalone=True) + "\n")
+        caption = re.search(r"<figcaption>(.*?)</figcaption>", self.page(""), re.S).group(1)
+        self.assertIn(f'({spiral["counts"]["filaments"]} filaments, fasterhenry {spiral["fasterhenry_version"]})', caption)
+        self.assertIn(f'produced by <code>{escape(spiral["command"])}</code>', caption)
 
 
 class Compat(unittest.TestCase):
@@ -422,7 +439,22 @@ class Charts(unittest.TestCase):
     def setUpClass(cls):
         import charts, gen_hero
         cls.charts, cls.gen_hero = charts, gen_hero
-        cls.hero = __import__("json").loads((build.SITE / "assets/hero-spiral.json").read_text())
+        cls.hero = build.hero_data(json.loads((build.SITE / "assets/gallery/gallery.json").read_text())["entries"])
+
+    def test_hero_series_is_committed_once_and_the_readme_figure_is_drawn_from_it(self):
+        """No second solver run, no second committed copy: the hero reads the Gallery's
+        spiral entry, and the committed SVG README.md embeds is that entry redrawn."""
+        spiral, = [e for e in json.loads((build.SITE / "assets/gallery/gallery.json").read_text())["entries"] if e["id"] == "spiral"]
+        self.assertEqual(self.hero["series"], spiral["series"])
+        self.assertEqual(self.hero["command"], spiral["command"])
+        self.assertFalse((build.SITE / "assets/hero-spiral.json").exists(), "a committed hero JSON drifts from the Gallery entry")
+        self.assertEqual((build.SITE / "assets/hero-spiral.svg").read_text(),
+                         self.gen_hero.figure(self.hero, standalone=True) + "\n")
+
+    def test_a_missing_or_failed_spiral_entry_fails_the_build(self):
+        for entries in ([{"id": "twobar", "status": "ok"}], [{"id": "spiral", "status": "failed", "error": "parse error"}]):
+            with self.assertRaises(SystemExit):
+                build.hero_data(entries)
 
     def test_series_colours_meet_3_to_1_on_the_background_in_both_themes(self):
         P = self.charts.PALETTE

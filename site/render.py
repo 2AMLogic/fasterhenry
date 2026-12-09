@@ -465,7 +465,8 @@ def proof_strip(validation_md, bench_md):
 
 
 def hero_example(deck_text, hero_data):
-    """Input -> command -> output HTML built from committed spiral.inp and hero-spiral.json."""
+    """Input -> command -> output HTML built from committed spiral.inp and the hero data
+    build.py derives from the Gallery's spiral entry (served as /assets/hero-spiral.json)."""
     body_lines = [ln for ln in deck_text.splitlines() if ln.strip() and not ln.lstrip().startswith("*")]
     if not body_lines or body_lines[-1].strip().lower() != ".end":
         raise KeyError("spiral.inp body missing .end")

@@ -15,8 +15,14 @@ RUNS runs), and writes under site/assets/gallery/
     <id>_geometry.svg
                     top-view sketch drawn from the deck's own node coordinates
 
+and, from the `spiral` entry, site/assets/hero-spiral.svg: the landing page's
+hero figure (site/gen_hero.py draws the same series on fixed axes), committed
+because README.md embeds it. One run therefore updates the Gallery card and
+the hero figure together.
+
 `--no-run` skips the engine: it keeps the series and timings already in
-gallery.json and regenerates only the derived fields and every SVG.
+gallery.json and regenerates only the derived fields and every SVG, the hero
+figure included.
 
 A deck that does not run is recorded with status "failed" and its error text
 (the page shows it) and the script exits non-zero; it is never dropped
@@ -32,12 +38,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "site"))
 import charts
+import gen_hero
 from charts import axis_range, nice_ticks, MIN_REL_SPAN   # noqa: F401  (re-exported for tests)
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = "fasterhenry-cli/tests/data"
 DECKS = ["spiral", "twobar", "plane_fasthenry", "plane_extension", "plane_decay_rect", "plane_decay_extension"]
 OUT = ROOT / "site/assets/gallery"
+HERO_SVG = ROOT / "site/assets/hero-spiral.svg"   # the landing page's hero figure (gen_hero.ENTRY)
 FREQ = ("1e6", "1e9", "10")
 RUNS = 3
 CMD = "fasterhenry {deck} --freq 1e6 1e9 10 --json out.json"
@@ -300,7 +308,12 @@ def main():
         else:
             print(f'FAILED {e["id"]}: {e["error"]}', file=sys.stderr)
     (OUT / "gallery.json").write_text(json.dumps({"machine": machine, "entries": entries}, indent=2) + "\n")
-    print(f"wrote {OUT.relative_to(ROOT)}/gallery.json and {sum(e['status']=='ok' for e in entries)} figure(s)", file=sys.stderr)
+    # The hero figure is rewritten only from a successful run: a failed deck leaves the
+    # last good figure in place and exits non-zero below (and fails the site build).
+    hero = next((e for e in entries if e["id"] == gen_hero.ENTRY and e["status"] == "ok"), None)
+    if hero:
+        HERO_SVG.write_text(gen_hero.figure(hero, standalone=True) + "\n")
+    print(f"wrote {os.path.relpath(OUT, ROOT)}/gallery.json and {sum(e['status']=='ok' for e in entries)} figure(s)", file=sys.stderr)
     sys.exit(1 if any(e["status"] != "ok" for e in entries) else 0)
 
 

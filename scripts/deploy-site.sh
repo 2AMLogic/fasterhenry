@@ -24,8 +24,9 @@
 #   FASTERHENRY_CF_ENV_FILE   optional env file to source for the token
 #   CF_PAGES_PROJECT          Pages project name (default: fasterhenry)
 #
-# Out of scope: regenerating the hero figure (site/gen_hero.py needs the Rust
-# CLI); this script builds whatever is committed under site/.
+# Out of scope: regenerating the Gallery data the hero figure is drawn from
+# (tools/gallery_figures.py needs the Rust CLI); this script builds whatever
+# is committed under site/.
 
 set -euo pipefail
 
