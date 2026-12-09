@@ -276,8 +276,8 @@ mod tests {
             assert!(a.0 < b.0);
         }
         for &(point, _) in &p.entries {
-            for axis in 0..3 {
-                let coordinate = point[axis] as usize;
+            for (axis, &coord) in point.iter().enumerate() {
+                let coordinate = coord as usize;
                 assert!(p.lo[axis] <= coordinate && coordinate <= p.hi[axis]);
             }
         }

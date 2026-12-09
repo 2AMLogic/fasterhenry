@@ -21,11 +21,17 @@ import render
 class SeriesTests(unittest.TestCase):
     def test_l_is_imag_over_omega_and_port_selects_diagonal(self) -> None:
         z = lambda re, im: {"re": re, "im": im}
-        res = {"frequencies_hz": [1e6],
-               "impedance_ohm": [[[z(0.05, 2 * 3.14159265358979 * 1e6 * 1e-8), z(0, 0)], [z(0, 0), z(9, 9)]]]}
+        w = 2 * 3.14159265358979 * 1e6
+        res = {"ports": [{"name": "a"}, {"name": "b"}],
+               "frequencies_hz": [1e6],
+               "impedance_ohm": [[[z(0.05, w * 1e-8), z(0.0, w * 4e-9)], [z(0.0, w * 4e-9), z(0.05, w * 1e-8)]]]}
         s = gallery_figures.series_from_result(res)
         self.assertAlmostEqual(s[0]["l_h"], 1e-8, places=14)
         self.assertEqual(s[0]["r_ohm"], 0.05)
+        m = gallery_figures.mutual_from_result(res)
+        self.assertIsNotNone(m)
+        self.assertAlmostEqual(m[0]["l12_h"], 4e-9, places=14)
+        self.assertAlmostEqual(m[0]["k"], 0.4, places=6)
 
 
 class ManifestFieldTests(unittest.TestCase):

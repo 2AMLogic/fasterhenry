@@ -1,22 +1,65 @@
-<!-- title: fasterhenry: clean-room PEEC R/L extraction in Rust -->
-<!-- description: A clean-room, MIT-licensed Rust PEEC resistance and inductance extractor for 3-D conductors. FastHenry's problem class, none of its code. -->
-<h1>fasterhenry</h1>
-<p class="lede">A clean-room, MIT-licensed Rust PEEC R/L extractor for 3-D conductors: FastHenry's problem class, none of its code.</p>
-<figure class="chartfig">
-{{hero_figure}}
-<figcaption>R(f) and L(f) of the 2-turn square spiral deck <a href="{{repo}}/blob/main/fasterhenry-cli/tests/data/spiral.inp"><code>spiral.inp</code></a> (8 segments of 0.2 mm × 35 µm copper, {{hero_filaments}} filaments), fasterhenry {{hero_version}}, 1 MHz to 1 GHz at 10 points per decade. Produced by <code>{{hero_command}}</code> (<a href="{{repo}}/blob/main/site/gen_hero.py"><code>site/gen_hero.py</code></a> regenerates this figure; <a href="/assets/hero-spiral.json">data</a>). This curve is fasterhenry only. Its agreement with FastHenry on this deck, 7.3e-4 relative at 1 MHz and 4.5e-3 at 10 MHz, is recorded in <a href="{{repo}}/blob/main/docs/benchmarks.md">docs/benchmarks.md</a>; FastHenry's own curves are not committed, so none are drawn.</figcaption>
-</figure>
-<h2>Install</h2>
-<pre><code>cargo install fasterhenry-cli</code></pre>
-<p>Then <code>fasterhenry deck.inp</code>. It reads FastHenry <code>.inp</code> decks and writes JSON, a MAT v4 <code>Zc.mat</code>, or a SPICE subcircuit.</p>
-<h2>Links</h2>
-<ul class="links">
-<li><a href="https://docs.rs/fasterhenry">Docs</a></li>
-<li><a href="{{repo}}">Repository</a></li>
-<li><a href="{{repo}}/tree/main/docs">Method and validation notes</a></li>
-<li><a href="/gallery/">Gallery</a></li>
-<li><a href="/benchmarks/">Benchmarks</a></li>
-<li><a href="/validation/">Validation</a></li>
-<li><a href="/fasthenry-users/">FastHenry users</a></li>
-<li><a href="/about/">About</a></li>
-</ul>
+<!-- title: fasterhenry: PEEC resistance and inductance extraction in Rust -->
+<!-- description: A clean-room, MIT-licensed Rust engine extracts resistance and inductance of 3-D conductor geometries (spirals, busbars, bond wires, on-chip interconnect) by PEEC, and reads FastHenry .inp decks. -->
+<!-- Public copy slots (H1, lede, "What it handles" intro, "Coming from FastHenry?" pointer) quoted verbatim from 2AMLogic/marketing POSITIONING.md @ 07318b7f96fb2c9afd9447d763074b939493ee53 (#311, r7-q51). -->
+<div class="hero-top">
+  <h1>PEEC resistance and inductance extraction of 3-D conductor geometries, in Rust</h1>
+  <p class="lede">A clean-room, MIT-licensed Rust engine extracts resistance and inductance of 3-D conductor geometries (spirals, busbars, bond wires, on-chip interconnect) by PEEC, the partial-element equivalent circuit method, and reads FastHenry <code>.inp</code> decks: FastHenry's problem class, none of its code.</p>
+  <div class="hero-bar">
+    <pre class="hero-install"><code>cargo install fasterhenry-cli</code></pre>
+    <div class="hero-actions">
+      <a class="btn-primary" href="/get-started/">Get started</a>
+      <a class="btn-secondary" href="/workbench/">Live 3-D Workbench</a>
+      <a class="btn-ghost" href="{{repo}}">Repository</a>
+    </div>
+  </div>
+  {{proof_strip}}
+</div>
+
+<section id="example">
+  <h2>Input &rarr; command &rarr; output</h2>
+  <div class="io-split">
+    <div class="io-code">
+      {{hero_example}}
+    </div>
+    <div class="io-chart">
+      <figure class="chartfig">
+        {{hero_figure}}
+        <figcaption>R(f) and L(f) of <a href="{{repo}}/blob/main/fasterhenry-cli/tests/data/spiral.inp"><code>spiral.inp</code></a> ({{hero_filaments}} filaments, fasterhenry {{hero_version}}), produced by <code>{{hero_command}}</code>.</figcaption>
+      </figure>
+      <details class="doc">
+        <summary>How this figure was made</summary>
+        <p>8 segments of 0.2&nbsp;mm &times; 35&nbsp;&mu;m copper swept from 1&nbsp;MHz to 1&nbsp;GHz at 10 points per decade (<a href="{{repo}}/blob/main/site/gen_hero.py"><code>site/gen_hero.py</code></a> regenerates this figure; <a href="/assets/hero-spiral.json">committed JSON series</a>; <a href="/assets/hero-spiral.svg">standalone SVG</a>). This curve is fasterhenry only: its agreement with FastHenry on this deck &mdash; 7.3e-4 relative at 1&nbsp;MHz and 4.5e-3 at 10&nbsp;MHz &mdash; is recorded in <a href="/benchmarks/#accuracy-against-fasthenry">Benchmarks</a> (<a href="{{repo}}/blob/main/docs/benchmarks.md"><code>docs/benchmarks.md</code></a>); FastHenry's own curves are not committed, so none are drawn.</p>
+      </details>
+    </div>
+  </div>
+</section>
+
+<section id="what-it-handles">
+  <h2>What it handles</h2>
+  <p>Built for today's hardware (portable SIMD, all cores), it handles frequency-dependent R/L extraction over a sweep and ground planes with holes and graded contact regions, and for large problems it switches automatically to a matrix-free precorrected-FFT operator under GMRES.</p>
+  <ul>
+    <li><strong>Filament discretization:</strong> uniform, surface-graded (<code>rw</code>/<code>rh</code>), and skin-depth-graded rectangular cross-sections resolving high-frequency skin and proximity crowding.</li>
+    <li><strong>Ground planes &amp; sparsity:</strong> meshed planes in both FastHenry corner-point and shorthand <code>G</code> / <code>.hole</code> / <code>.contact</code> syntax, plus <code>.couples</code> group truncation.</li>
+    <li><strong>Tool-ready outputs:</strong> versioned JSON with provenance, binary MAT v4 <code>Zc.mat</code>, <code>ngspice</code>-verified coupled-inductor <code>.subckt</code> stamps, and streamed per-filament <code>|J|</code> &amp; power CSV (<code>--currents</code>).</li>
+    <li><strong>Nanoscale conductivity model:</strong> opt-in temperature scaling plus Chawla / Mayadas&ndash;Shatzkes (<code>Cu</code>) and Fuchs&ndash;Sondheimer (<code>Ru</code>, <code>Co</code>) scattering in JSON problem documents.</li>
+  </ul>
+</section>
+
+<section id="coming-from-fasthenry">
+  <h2>Coming from FastHenry?</h2>
+  <p>FastHenry (MIT RLE, 1994) is still the reference tool for frequency-dependent R/L extraction, and it is unmaintained, single-threaded C under a license that permits only internal, noncommercial use and forbids redistribution; see the <a href="/fasthenry-users/">FastHenry users page</a>.</p>
+</section>
+
+<section id="explore">
+  <h2>Next steps</h2>
+  <ul class="next-cards">
+    <li><a href="/workbench/"><strong>3-D PEEC Workbench</strong><span>Solve spirals, coupled busbars, slotted planes and nanoscale lines in-browser via WebAssembly.</span></a></li>
+    <li><a href="/get-started/"><strong>Get started</strong><span>Install the CLI, run <code>spiral.inp</code>, read the JSON sweep and export SPICE or <code>Zc.mat</code>.</span></a></li>
+    <li><a href="/gallery/"><strong>Gallery</strong><span>Committed decks with geometry sketches, R(f)/L(f) and mutual coupling L<sub>12</sub> plots.</span></a></li>
+    <li><a href="/benchmarks/"><strong>Benchmarks</strong><span>Scaling from dense LU to pFFT + GMRES, Criterion timings, and FastHenry accuracy.</span></a></li>
+    <li><a href="/validation/"><strong>Validation</strong><span>Independent PyPEEC voxel, Greenhouse, 2-D skin-effect and plane-differential checks.</span></a></li>
+    <li><a href="/fasthenry-users/"><strong>FastHenry users</strong><span>Drop-in <code>Zc.mat</code> migration, <code>--fasthenry-compat</code>, and the directive-by-directive audit.</span></a></li>
+    <li><a href="https://docs.rs/fasterhenry"><strong>Rust API (docs.rs)</strong><span>Embed <code>Geometry</code>, <code>MeshSystem</code>, <code>IterativeSystem</code> and <code>CurrentSolution</code> in Rust.</span></a></li>
+    <li><a href="{{repo}}"><strong>Source on GitHub</strong><span>MIT-licensed clean-room Rust source, test suites, and issue tracker.</span></a></li>
+  </ul>
+</section>

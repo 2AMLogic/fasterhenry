@@ -30,10 +30,12 @@ heading ids and issue links -- is site/mdinline.py, shared with render.py and
 compat.py so every page renders the same markdown the same way.
 
 Copy rule: public wording follows the 2AMLogic/marketing POSITIONING.md (see
-the About quote was checked against marketing commit d3061f8, blob 7da7ca3e).
+the About quote checked against marketing commit d3061f8, blob 7da7ca3e, and the
+four home-page sentences quoted verbatim from marketing commit
+07318b7f96fb2c9afd9447d763074b939493ee53, #311 / r7-q51).
 Do not copy or paraphrase that file into this repository.
 """
-import json, re, shutil, sys
+import hashlib, json, re, shutil, sys
 from html import escape, unescape
 from pathlib import Path
 
@@ -49,6 +51,7 @@ ROOT = SITE.parent
 DIST = SITE / "dist"
 REPO = "https://github.com/2AMLogic/fasterhenry"
 NAV = [  # (label, slug)
+    ("Workbench", "workbench"), ("Get started", "get-started"),
     ("Gallery", "gallery"), ("Benchmarks", "benchmarks"), ("Validation", "validation"),
     ("FastHenry users", "fasthenry-users"), ("About", "about"),
 ]
@@ -351,6 +354,64 @@ def fasthenry_users_body():
     return mdinline.link_issues("\n".join(t1 + glance + t3))
 
 
+def get_started_body(hero):
+    """Rendered from committed fasterhenry-cli/README.md (Install & Usage),
+    fasterhenry-cli/tests/data/spiral.inp, and docs/output-formats.md."""
+    cli = "fasterhenry-cli/README.md"
+    outs = "docs/output-formats.md"
+    deck_rel = hero["deck"]
+    seen = set()
+
+    install_lines = _section(cli, "Install")
+    usage_lines = _section(cli, "Usage")
+    # Keep the concise two-spelling explanation before the long --help dump
+    help_idx = next((i for i, l in enumerate(usage_lines) if l.lstrip().startswith("```text")), len(usage_lines))
+    deck_lines = [ln for ln in (ROOT / deck_rel).read_text().splitlines()
+                  if ln.strip() and not ln.lstrip().startswith("*")]
+    s0, s1 = hero["series"][0], hero["series"][-1]
+
+    o_pre, o_chunks = _chunks((ROOT / outs).read_text())
+    kept_formats = [c for c in o_chunks if c[1].startswith("`--")]
+
+    parts = [
+        '<p class="lede">Install the binary from crates.io, run a committed FastHenry <code>.inp</code> deck, '
+        'and export JSON, MAT v4 <code>Zc.mat</code>, an <code>ngspice</code> subcircuit, or filament currents &mdash; '
+        'or solve directly in your browser in the <a href="/workbench/">3-D PEEC Workbench</a>.</p>',
+        '<h2 id="install">1. Install</h2>',
+        render_markdown("\n".join(install_lines), cli, seen),
+        '<h2 id="first-run">2. Run your first extraction</h2>',
+        render_markdown("\n".join(usage_lines[:help_idx]), cli, seen),
+        f'<p>Save the committed two-turn square spiral (<a href="{{{{repo}}}}/blob/main/{escape(deck_rel)}"><code>{escape(deck_rel)}</code></a>) as <code>spiral.inp</code>:</p>',
+        f'<pre><code>{escape(chr(10).join(deck_lines))}\n</code></pre>',
+        '<p>Sweep from 1&nbsp;MHz to 1&nbsp;GHz at 10 points per decade and write both JSON and a 1&nbsp;GHz SPICE subcircuit:</p>',
+        '<pre><code class="language-bash">fasterhenry run spiral.inp --freq 1e6 1e9 10 --json spiral.json --spice spiral.cir --spice-freq 1e9\n</code></pre>',
+        '<h2 id="reading-the-json">3. Reading the JSON result</h2>',
+        '<p>Every run emits a versioned JSON object (<code>schema_version: 1</code>) with <code>ports</code>, '
+        '<code>frequencies_hz</code>, <code>impedance_ohm[k][i][j] = {"re": R, "im": X}</code> in SI ohms '
+        '(so <code>L = im / (2&pi;f)</code> in henries), and <code>provenance</code> (engine version, filament/loop counts, and stage wall times). '
+        f'On <code>spiral.inp</code> ({hero["filaments"]} filaments, fasterhenry {escape(hero["fasterhenry_version"])}), '
+        f'port 1 goes from <code>R = {s0["r_ohm"]*1e3:.2f} m&Omega;, L = {s0["l_h"]*1e9:.2f} nH</code> at 1&nbsp;MHz '
+        f'to <code>R = {s1["r_ohm"]*1e3:.2f} m&Omega;, L = {s1["l_h"]*1e9:.2f} nH</code> at 1&nbsp;GHz.</p>',
+        '<h2 id="output-formats">4. Interop output formats</h2>',
+        render_markdown("\n".join(o_pre), outs, seen),
+    ]
+    for _, title, body in kept_formats:
+        parts.append(f'<h3 id="{mdinline.slug(title, seen)}">{mdinline.inline(title, outs)}</h3>')
+        parts.append(render_markdown("\n".join(body), outs, seen))
+    parts.extend([
+        '<h2 id="rust-library">5. Use as a Rust library</h2>',
+        '<p>Add <code>fasterhenry = "0.2"</code> to <code>Cargo.toml</code> to build geometries programmatically, '
+        'run dense or matrix-free pFFT + GMRES sweeps, and inspect per-filament current density via '
+        '<code>MeshSystem::currents</code>. Full API reference and runnable examples: '
+        '<a href="https://docs.rs/fasterhenry">docs.rs/fasterhenry</a>.</p>',
+    ])
+    return mdinline.link_issues("\n".join(parts))
+
+
+def sha256_short(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+
+
 def crate_version():
     m = re.search(r'^version\s*=\s*"([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.M)
     return m.group(1) if m else sys.exit("Cargo.toml: no version found")
@@ -358,16 +419,30 @@ def crate_version():
 
 def main():
     hero = json.loads((SITE / "assets/hero-spiral.json").read_text())
-    subs = {"repo": REPO, "version": crate_version(), "hero_version": hero["fasterhenry_version"],
-            "hero_filaments": str(hero["filaments"]), "hero_command": escape(hero["command"]),
-            "hero_figure": gen_hero.inline_figure(hero)}
+    validation_md = (ROOT / "docs/validation.md").read_text()
+    bench_md = (ROOT / "docs/benchmarks.md").read_text()
+    spiral_deck = (ROOT / hero["deck"]).read_text()
+    subs = {
+        "repo": REPO,
+        "version": crate_version(),
+        "hero_version": hero["fasterhenry_version"],
+        "hero_filaments": str(hero["filaments"]),
+        "hero_command": escape(hero["command"]),
+        "hero_figure": gen_hero.inline_figure(hero),
+        "proof_strip": render.proof_strip(validation_md, bench_md),
+        "hero_example": render.hero_example(spiral_deck, hero),
+        "get_started_body": get_started_body(hero),
+        "css_hash": sha256_short(SITE / "site.css"),
+        "workbench_js_hash": sha256_short(SITE / "assets/workbench.js"),
+        "worker_hash": sha256_short(SITE / "assets/workbench-worker.js"),
+        "wasm_hash": sha256_short(SITE / "assets/wasm/fasterhenry_wasm.wasm"),
+    }
     # Gallery: committed output of tools/gallery_figures.py. Benchmarks: rendered
     # from docs/benchmarks.md, scaling plot drawn from its own table.
     subs["gallery_body"] = render.gallery_body(json.loads((SITE / "assets/gallery/gallery.json").read_text()))
-    subs["benchmarks_body"], scaling_svg = render.benchmarks_body((SITE.parent / "docs/benchmarks.md").read_text())
+    subs["benchmarks_body"], scaling_svg = render.benchmarks_body(bench_md)
     subs["fasthenry_users_body"] = fasthenry_users_body()
-    subs["validation_body"] = render.validation_body((ROOT / "docs/validation.md").read_text(),
-                                                     (ROOT / "docs/benchmarks.md").read_text(), render_markdown)
+    subs["validation_body"] = render.validation_body(validation_md, bench_md, render_markdown)
     pages = {("" if p.stem == "index" else p.stem): p for p in sorted((SITE / "pages").glob("*.html"))}
     layout = (SITE / "layout.html").read_text()
     subs["page_list"] = page_list_html(set(pages))
@@ -377,9 +452,13 @@ def main():
     for slug, path in pages.items():
         meta, body = parse(path)
         out = layout
-        # {{body}} placeholders (gallery, benchmarks, validation, page_list) are expanded first so
+        # {{body}} placeholders (gallery, benchmarks, validation, page_list, etc.) are expanded first so
         # the contents list sees every heading on the final page
-        body = re.sub(r"\{\{(page_list|gallery_body|benchmarks_body|validation_body|fasthenry_users_body)\}\}", lambda m: subs[m.group(1)], body)
+        body = re.sub(
+            r"\{\{(page_list|gallery_body|benchmarks_body|validation_body|fasthenry_users_body|get_started_body|proof_strip|hero_example)\}\}",
+            lambda m: subs[m.group(1)],
+            body,
+        )
         body, has_toc = add_toc(body)
         after = "" if slug == "404" else source_html(meta) + next_html(slug, set(pages))
         fill = {**subs, "title": escape(meta["title"]), "description": escape(meta["description"], quote=True),
@@ -399,9 +478,21 @@ def main():
         target.write_text(out)
     shutil.copy(SITE / "site.css", DIST / "site.css")
     shutil.copytree(SITE / "assets", DIST / "assets")
+    # Ship THIRD_PARTY_LICENSES.md at the site root and beside the WASM binary (Apache-2.0 §4(a)).
+    shutil.copy(ROOT / "THIRD_PARTY_LICENSES.md", DIST / "THIRD_PARTY_LICENSES.md")
+    shutil.copy(ROOT / "THIRD_PARTY_LICENSES.md", DIST / "assets/wasm/THIRD_PARTY_LICENSES.md")
     (DIST / "assets/benchmarks").mkdir()
     (DIST / "assets/benchmarks/scaling.svg").write_text(scaling_svg + "\n")
-    (DIST / "_headers").write_text("/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n/assets/*\n  Cache-Control: public, max-age=3600\n")
+    (DIST / "_headers").write_text(
+        "/*\n"
+        "  X-Content-Type-Options: nosniff\n"
+        "  Referrer-Policy: strict-origin-when-cross-origin\n"
+        "/assets/*\n"
+        "  Cache-Control: public, max-age=3600\n"
+        "/assets/wasm/*.wasm\n"
+        "  Content-Type: application/wasm\n"
+        "  Cache-Control: public, max-age=31536000, immutable\n"
+    )
     left = [m for f in DIST.rglob("*.html") for m in re.findall(r"\{\{\w+\}\}", f.read_text())]
     if left:
         sys.exit(f"unexpanded placeholders: {sorted(set(left))}")

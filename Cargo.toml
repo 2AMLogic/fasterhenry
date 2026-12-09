@@ -1,11 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["fasterhenry", "fasterhenry-cli"]
+members = ["fasterhenry", "fasterhenry-cli", "fasterhenry-wasm"]
 
 [workspace.package]
 version = "0.2.0"
 edition = "2021"
 license = "MIT"
+homepage = "https://fasterhenry.org"
 repository = "https://github.com/2AMLogic/fasterhenry"
 rust-version = "1.85"
 

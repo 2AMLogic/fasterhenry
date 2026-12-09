@@ -1,0 +1,21 @@
+[package]
+name = "fasterhenry-wasm"
+description = "WebAssembly (wasm32-wasip1) in-memory PEEC & 3-D current-crowding solver for the fasterhenry.org workbench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "fasterhenry-wasm"
+path = "src/main.rs"
+
+[dependencies]
+fasterhenry = { workspace = true }
+fasterhenry-cli = { path = "../fasterhenry-cli" }
+num-complex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

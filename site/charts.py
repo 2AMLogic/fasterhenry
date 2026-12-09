@@ -141,21 +141,27 @@ def freq_panel(x0, y0, w, h, fs, vals, color, title, ylo, yhi, yticks, fsz):
     return o, px
 
 
-def rl_figure(series, title, desc, uid, layout=WIDE, standalone=False, r_axis=None, l_axis=None):
+def rl_figure(series, title, desc, uid, layout=WIDE, standalone=False, r_axis=None, l_axis=None, mutual_series=None):
     """R(f) over L(f) of a series [{f_hz, r_ohm, l_h}] on a shared log-frequency
-    axis. `r_axis` / `l_axis` = (lo, hi, ticks) pin a panel's range; otherwise
+    axis, plus an optional L12(f) / coupling k panel for multi-port entries.
+    `r_axis` / `l_axis` = (lo, hi, ticks) pin a panel's range; otherwise
     it is axis_range(). Units are in the panel titles."""
     fs = [p["f_hz"] for p in series]
     r = [p["r_ohm"] * 1e3 for p in series]   # mOhm
     l = [p["l_h"] * 1e9 for p in series]     # nH
     W, fsz, x0, ph = layout["W"], layout["fs"], layout["left"], layout["ph"]
     w = W - x0 - layout["right"]
+    gap = 14 + fsz + 8
     y1 = 8 + fsz + 8
-    y2 = y1 + ph + 14 + fsz + 8
-    H = y2 + ph + fsz + 12 + 8
+    y2 = y1 + ph + gap
+    y_last = y2
+    if mutual_series:
+        y3 = y2 + ph + gap
+        y_last = y3
+    H = y_last + ph + fsz + 12 + 8
     o = open_svg(W, H, uid, title, desc, fsz, f'chart {layout["name"]}', standalone)
 
-    def axis(vals, given):
+    def axis(vals, given=None):
         if given:
             return given
         lo, hi = axis_range(vals)
@@ -166,7 +172,14 @@ def rl_figure(series, title, desc, uid, layout=WIDE, standalone=False, r_axis=No
     pa, _ = freq_panel(x0, y1, w, ph, fs, r, "s1", "R, mΩ", a[0], a[1], a[2], fsz)
     pb, px = freq_panel(x0, y2, w, ph, fs, l, "s2", "L, nH", b[0], b[1], b[2], fsz)
     o += pa + pb
-    lab_y = y2 + ph + fsz + 6
+    if mutual_series:
+        m_nh = [p["l12_h"] * 1e9 for p in mutual_series]
+        ks = [p["k"] for p in mutual_series]
+        c = axis(m_nh)
+        k_tag = f"k = {ks[0]:.3f}" if abs(ks[-1] - ks[0]) < 5e-4 else f"k {ks[0]:.3f}→{ks[-1]:.3f}"
+        pm, _ = freq_panel(x0, y3, w, ph, fs, m_nh, "s2", f"L₁₂, nH ({k_tag})", c[0], c[1], c[2], fsz)
+        o += pm
+    lab_y = y_last + ph + fsz + 6
     for d in range(6, 10):
         o.append(f'<text class="tx" x="{px(10**d):.1f}" y="{lab_y}" text-anchor="middle">{FREQ_LABELS[d]}</text>')
     return close_svg(o)

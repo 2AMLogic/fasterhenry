@@ -1,14 +1,20 @@
 import { expect, test, type Page } from "@playwright/test";
 
 const PAGES = [
-  { path: "/", title: "fasterhenry: clean-room PEEC R/L extraction in Rust", h1: "fasterhenry" },
+  {
+    path: "/",
+    title: "fasterhenry: PEEC resistance and inductance extraction in Rust",
+    h1: "PEEC resistance and inductance extraction of 3-D conductor geometries, in Rust",
+  },
+  { path: "/workbench/", title: "Workbench: fasterhenry", h1: "PEEC & 3-D current-crowding workbench" },
+  { path: "/get-started/", title: "Get started: fasterhenry", h1: "Get started" },
   { path: "/gallery/", title: "Gallery: fasterhenry", h1: "Gallery" },
   { path: "/benchmarks/", title: "Benchmarks: fasterhenry", h1: "Benchmarks" },
   { path: "/validation/", title: "Validation: fasterhenry", h1: /.+/ },
   { path: "/fasthenry-users/", title: "FastHenry users: fasterhenry", h1: "FastHenry users" },
   { path: "/about/", title: "About: fasterhenry", h1: "About" },
 ];
-const NAV = ["Gallery", "Benchmarks", "Validation", "FastHenry users", "About"];
+const NAV = ["Workbench", "Get started", "Gallery", "Benchmarks", "Validation", "FastHenry users", "About"];
 
 /** Collect everything that goes wrong while a page loads. */
 function watch(page: Page): string[] {
@@ -102,7 +108,7 @@ for (const p of PAGES) {
 }
 
 const LONG = ["/validation/", "/fasthenry-users/"];
-const SHORT = ["/", "/about/", "/gallery/"];
+const SHORT = ["/", "/workbench/", "/about/", "/gallery/"];
 
 test("long pages have an On this page list whose links resolve; short pages have none", async ({ page }) => {
   for (const path of LONG) {
@@ -189,14 +195,25 @@ test("the skip link is the first tab stop and moves to the main content", async 
   await expect(page).toHaveURL(/#main$/);
 });
 
-test("the landing page shows the hero figure, its data and the install line", async ({ page, request }) => {
+test("the landing page shows the hero figure, above-the-fold install and proof figures, and resolving anchors", async ({ page, request }, info) => {
   await page.goto("/");
   const hero = page.locator("figure svg.chart:visible");
   await expect(hero).toHaveCount(1);
   await expect(hero).toBeVisible();
   await expect(hero.locator("title")).toContainText("2-turn square spiral");
-  await expect(page.locator("pre", { hasText: "cargo install fasterhenry-cli" })).toBeVisible();
+  const install = page.locator("pre.hero-install", { hasText: "cargo install fasterhenry-cli" });
+  await expect(install).toBeVisible();
   await expect(page.getByRole("link", { name: "Repository" })).toHaveAttribute("href", "https://github.com/2AMLogic/fasterhenry");
+
+  const proofLinks = page.locator(".proof-strip a");
+  expect(await proofLinks.count()).toBeGreaterThanOrEqual(3);
+  if (info.project.name === "desktop") {
+    const installBox = await install.boundingBox();
+    const proofBox = await proofLinks.first().boundingBox();
+    expect(installBox!.y, "install command starts above 900px").toBeLessThan(900);
+    expect(proofBox!.y, "first proof figure starts above 900px").toBeLessThan(900);
+  }
+
   const standalone = await request.get("/assets/hero-spiral.svg");   // still published for the README and sharing
   expect(standalone.status()).toBe(200);
   expect(await standalone.text()).toContain("prefers-color-scheme:dark");
@@ -206,6 +223,38 @@ test("the landing page shows the hero figure, its data and the install line", as
   // the caption quotes the version and command the committed data was made with
   await expect(page.locator("figcaption")).toContainText(heroData.fasterhenry_version);
   await expect(page.locator("figcaption")).toContainText(heroData.command);
+
+  // Every proof-strip link resolves to a same-site page and an element with that id
+  const hrefs = await proofLinks.evaluateAll((as) => as.map((a) => a.getAttribute("href")!));
+  for (const href of hrefs) {
+    const [targetPath, frag] = href.split("#");
+    expect(targetPath.startsWith("/")).toBe(true);
+    expect(frag.length).toBeGreaterThan(1);
+    await page.goto(targetPath);
+    await expect(page.locator(`[id="${frag}"]`), `${href} anchor missing`).toHaveCount(1);
+  }
+});
+
+test("the WASM 3-D workbench solves templates in-browser and jumps inductance on a slotted ground plane", async ({ page }) => {
+  const problems = watch(page);
+  await page.goto("/workbench/");
+  await expect(page.locator("#wb-st-state")).toHaveText(/OK \(dense\)/, { timeout: 15000 });
+  await expect(page.locator("#wb-code-area")).toHaveValue(/\.subckt planar_spiral/);
+
+  // Switch to Slotted Ground Plane preset and compare Slotted vs Solid loop inductance
+  await page.locator('[data-preset="plane"]').click();
+  await expect(page.locator("#wb-st-state")).toHaveText(/OK \(dense\)/, { timeout: 15000 });
+  await expect(page.locator("#wb-st-rlq")).toContainText("slot", { timeout: 15000 });
+  const slottedReadout = await page.locator("#wb-st-rlq").innerText();
+  const slottedL = Number(slottedReadout.match(/L_loop ([\d.]+) nH/)![1]);
+
+  await page.locator(".wb-toggle-btn").click();
+  await expect(page.locator("#wb-st-state")).toHaveText(/OK \(dense\)/, { timeout: 15000 });
+  const solidReadout = await page.locator("#wb-st-rlq").innerText();
+  const solidL = Number(solidReadout.match(/L_loop ([\d.]+) nH/)![1]);
+
+  expect(slottedL).toBeGreaterThan(solidL * 1.5);
+  expect(problems).toEqual([]);
 });
 
 test("the gallery is a card grid with one titled card per committed entry, visible near the top", async ({ page, request }, testInfo) => {
