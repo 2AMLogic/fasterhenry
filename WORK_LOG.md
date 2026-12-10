@@ -13,6 +13,9 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ### 2026-12-09
 
+- **PR #495**: refactor(site): draw the hero figure from the Gallery spiral entry
+- **Issue #303** (closed): fasterhenry.org redesign: tables that fit, readable pages, a real landing page
+- **Issue #317** (closed): Remove site/gen_hero.py: duplicates tools/gallery_figures.py for the spiral deck
 - **PR #493**: feat(site,wasm): add 3-D WASM PEEC workbench, #311 landing page, and v0.2.0 metadata
 - **Issue #311** (closed): site: landing page that says what it does, with proof figures, an example and a Get started page
 

@@ -18,7 +18,7 @@ it is waiting on, see the "Blocked and waiting" table in
 direction behind this queue, and it is where operator-owned items are explained.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-08T18:56:50Z (snapshot; compare against live labels)_
+_Generated: 2026-12-10T02:41:52Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -35,7 +35,7 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-- **#311**: site: landing page that says what it does, with proof figures, an example and a Get started page *(held)*
+_None._
 
 ## Ready
 
@@ -71,18 +71,16 @@ _None._
 
 Issues carrying `loom:curated`.
 
-- **#311**: site: landing page that says what it does, with proof figures, an example and a Get started page *(curated)* *(held)*
+_None._
 
 ## Proposed (Architect / Hermit)
 
 - **#171**: Refactor: split the 8.5k-line fasterhenry-cli/src/inp.rs into an inp/ module directory *(architect)* *(held)*
 - **#208**: Split inp.rs: move 5k-line inline test module into a child file *(hermit)* *(held)*
-- **#317**: Remove site/gen_hero.py: duplicates tools/gallery_figures.py for the spiral deck *(hermit)* *(held)*
 
 ## Epics
 
 - **#76**: Epic: 0.2.0 — drop-in FastHenry replacement (deck compatibility, drop-in CLI, license gate)
-- **#303**: fasterhenry.org redesign: tables that fit, readable pages, a real landing page
 
 ## Backlog Balance
 
@@ -90,13 +88,13 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 1 |
+| Important | 0 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 6 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 1 |
-| Architect / Hermit proposals | 3 |
-| Active epics | 2 |
+| Curated | 0 |
+| Architect / Hermit proposals | 2 |
+| Active epics | 1 |
 <!-- guide:plan-body:end -->
