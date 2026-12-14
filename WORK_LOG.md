@@ -11,6 +11,10 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Entries
 
+### 2026-12-13
+
+- **PR #497**: chore(loom): resync installed Loom to v0.20.125
+
 ### 2026-12-09
 
 - **PR #495**: refactor(site): draw the hero figure from the Gallery spiral entry
@@ -311,31 +315,4 @@ Chronological record of completed work in this repository, maintained by the Gui
 - **PR #177**: fix(cli): propagate final buffered MAT output failures
 - **Issue #174** (closed): CLI: propagate final buffered MAT output failures
 - **Issue #158** (closed): Investigate: FastHenry nonuniform-plane node placement vs our cell-centre model
-
-### 2026-10-14
-
-- **PR #169**: docs: align benchmark speed summary with table (1k serpentine within noise)
-- **PR #153**: Compat: FastHenry .units spellings, missing .units, and repeated .units
-- **PR #152**: Compat: clamp a contact cell at or above the rectangle width to 0.99x width
-- **PR #151**: Compat: file=NONE plane with no initial grid is a single root cell
-- **Issue #167** (closed): benchmarks.md summary contradicts its own 1,000-filament row
-- **Issue #145** (closed): Compat: clamp a contact cell at or above the rectangle width to 0.99x width
-- **Issue #144** (closed): Compat: FastHenry .units spellings, missing .units, and repeated .units
-- **Issue #143** (closed): Compat: a ground plane with file=NONE and no initial grid is a single root cell
-- **Issue #48** (closed): README: embed the fleet burndown chart (one line)
-
-### 2026-10-13
-
-- **PR #170**: Forbid unsafe code in fasterhenry-cli; CI guard for crate roots
-- **PR #159**: docs: repo hygiene pass 2026-10-05
-- **Issue #168** (closed): Add #![forbid(unsafe_code)] to the fasterhenry-cli crate
-
-### 2026-10-12
-
-- **Issue #181** (closed): Guard decision review: keep main-checkout worktree confinement flagged
-- **Issue #180** (closed): Guard decision review: keep unresolved-variable worktree confinement flagged
-
-### 2026-10-11
-
-- **Issue #173** (closed): Guard review: keep gh-api-rawfield-body-literal-at protection
 
