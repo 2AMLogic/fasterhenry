@@ -1,14 +1,12 @@
 # Work Plan
 
-Prioritized roadmap of upcoming work, maintained by the Guide role.
+Backlog snapshot maintained by the Guide role.
 
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
-Released: **0.1.0** and **0.1.1** on crates.io (2026-09-27). Current milestone:
-**0.2.0 — drop-in FastHenry replacement** (epic #76). The deck reader, drop-in
-CLI mode, compat mode and the `cargo-deny` license gate have merged, and the
-0.2.0 release PR (#262) has merged — but there is no `v0.2.0` tag and crates.io
-still lists 0.1.1, so **0.2.0 is not published**. The epic's one open child is
+[Version **0.2.0** was released on 2026-12-09](https://github.com/2AMLogic/fasterhenry/releases/tag/v0.2.0).
+The deck reader, drop-in CLI mode, compat mode and `cargo-deny` license gate
+have merged. The drop-in replacement epic (#76) still has one open child,
 the operator-run real-deck corpus comparison (#74).
 
 Everything between the markers below is generated from current label state on
