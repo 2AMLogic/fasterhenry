@@ -57,7 +57,10 @@ Options:
           The frequency for `--spice`, in hertz; default: the last one
 
       --currents <OUT_CSV>
-          Write the filament currents as CSV (one row per filament per frequency, streamed) for 1 A into port 1 with the other ports open, and add a `currents` block (power balance, per-segment sums, per-conductor peak current density) to the JSON result. Columns, units and the power convention are in `docs/output-formats.md`
+          Write the filament currents as CSV (one row per filament per frequency, streamed) for 1 A into port 1 with the other ports open, or for the port currents `--excitation` gives, and add a `currents` block (power balance, per-segment sums, per-conductor peak current density) to the JSON result. Columns, units and the power convention are in `docs/output-formats.md`
+
+      --excitation <PHASORS>
+          The port currents `--currents` solves for: one peak phasor per port, in amperes, in port order. An entry is a real literal (`1`, `-1`, `2.5e-3`), rectangular `re+imj` / `re-imj` (`0+1j`, `1-2j`) or pure imaginary `imj` (`1j`); `1,-1` is differential and `1,1` common mode. Default: 1 A into port 1, the other ports open
 
       --solver <SOLVER>
           Which solve path to use. `auto` keeps the dense path up to `fasterhenry::DENSE_PATH_MAX_FILAMENTS` filaments and switches to the matrix-free precorrected-FFT + GMRES path above it; `dense` and `iterative` force one. A deck that truncates coupling (`.couples`) is dense-only
@@ -228,6 +231,12 @@ Three further outputs are optional:
   the dissipated power. It also adds an additive `currents` block (power
   balance, per-segment sums, per-conductor peak current density) to the
   JSON result; `schema_version` stays 1.
+- `--currents out.csv --excitation 1,-1` — the same, for any multi-port
+  current excitation: one peak phasor per port in port order, in amperes,
+  each a real literal or rectangular (`0+1j`), so a return conductor's
+  crowding can be inspected under differential, common-mode, port-2-only
+  or quadrature excitation. The phasor applied is echoed in the `currents`
+  block. Needs `--currents`.
 
 No output may name the input file, and no two outputs may name the same
 file — counting relative and `./`/`../` spellings, symlinks and (on unix)

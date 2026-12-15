@@ -791,6 +791,316 @@ fn currents_flag_writes_csv_and_json_block_without_changing_other_outputs() {
     }
 }
 
+/// The filament currents of a `--currents` CSV, per frequency: the
+/// `(re, im)` phasors in amperes, in row order.
+fn filament_currents(csv: &str) -> Vec<Vec<(f64, f64)>> {
+    let mut by_frequency: Vec<(&str, Vec<(f64, f64)>)> = Vec::new();
+    for row in csv.lines().skip(1) {
+        let columns: Vec<&str> = row.split(',').collect();
+        let current = (columns[7].parse().unwrap(), columns[8].parse().unwrap());
+        match by_frequency.last_mut() {
+            Some((frequency, rows)) if *frequency == columns[0] => rows.push(current),
+            _ => by_frequency.push((columns[0], vec![current])),
+        }
+    }
+    by_frequency.into_iter().map(|(_, rows)| rows).collect()
+}
+
+/// `½ Re(Iᴴ Z I)` from the result's `impedance_ohm` at frequency `index`:
+/// the power the ports deliver for `excitation`.
+fn delivered_power(json: &serde_json::Value, index: usize, excitation: &[(f64, f64)]) -> f64 {
+    let rows = json["impedance_ohm"][index].as_array().unwrap();
+    let z = |i: usize, j: usize| {
+        (
+            rows[i][j]["re"].as_f64().unwrap(),
+            rows[i][j]["im"].as_f64().unwrap(),
+        )
+    };
+    excitation
+        .iter()
+        .enumerate()
+        .map(|(i, port_i)| {
+            let (mut vr, mut vi) = (0.0, 0.0);
+            for (j, port_j) in excitation.iter().enumerate() {
+                let (zr, zim) = z(i, j);
+                vr += zr * port_j.0 - zim * port_j.1;
+                vi += zim * port_j.0 + zr * port_j.1;
+            }
+            0.5 * (port_i.0 * vr + port_i.1 * vi)
+        })
+        .sum()
+}
+
+/// The largest distance, in amperes, between two filament current
+/// distributions of the same layout.
+fn separation(a: &[Vec<(f64, f64)>], b: &[Vec<(f64, f64)>]) -> f64 {
+    a.iter()
+        .flatten()
+        .zip(b.iter().flatten())
+        .map(|(a, b)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt())
+        .fold(0.0, f64::max)
+}
+
+/// Issue #500: `--excitation` names the port currents `--currents` solves
+/// for, on both invocation forms and both solve paths. The default is the
+/// unit excitation, echoed as `[re, im]` pairs; differential, common-mode,
+/// port-2-only and quadrature phasors each give their own distribution —
+/// exactly the linear combination of the per-port ones — and the power the
+/// ports deliver through the sweep's own `Z` is the power the currents
+/// dissipate. The sweep itself, and `Zc.mat`, do not depend on the
+/// excitation.
+#[test]
+fn excitation_selects_the_port_currents_on_both_forms_and_paths() {
+    type Combine = fn((f64, f64), (f64, f64)) -> (f64, f64);
+    fn differential(p1: (f64, f64), p2: (f64, f64)) -> (f64, f64) {
+        (p1.0 - p2.0, p1.1 - p2.1)
+    }
+    fn common(p1: (f64, f64), p2: (f64, f64)) -> (f64, f64) {
+        (p1.0 + p2.0, p1.1 + p2.1)
+    }
+    fn port2_only(_: (f64, f64), p2: (f64, f64)) -> (f64, f64) {
+        p2
+    }
+    fn quadrature(p1: (f64, f64), p2: (f64, f64)) -> (f64, f64) {
+        (p1.0 - p2.1, p1.1 + p2.0)
+    }
+    let cases: [(&str, [[f64; 2]; 2], Combine); 4] = [
+        ("1,-1", [[1.0, 0.0], [-1.0, 0.0]], differential),
+        ("1,1", [[1.0, 0.0], [1.0, 0.0]], common),
+        ("0,1", [[0.0, 0.0], [1.0, 0.0]], port2_only),
+        ("1,0+1j", [[1.0, 0.0], [0.0, 1.0]], quadrature),
+    ];
+
+    let directory = scratch("excitation");
+    let deck = fixture("twobar.inp");
+    let deck = deck.to_str().unwrap();
+    let bare: &[&str] = &[deck];
+    let subcommand: &[&str] = &["run", deck];
+
+    for solver in ["dense", "iterative"] {
+        let run = |form: &[&str], excitation: Option<&str>| {
+            let mut args: Vec<&str> = form.to_vec();
+            args.extend_from_slice(&["--solver", solver, "--currents", "i.csv"]);
+            if let Some(spec) = excitation {
+                args.extend_from_slice(&["--excitation", spec]);
+            }
+            let output = fasterhenry(&directory, &args);
+            assert!(
+                output.status.success(),
+                "{solver} {form:?} {excitation:?}: {}",
+                stderr(&output)
+            );
+            let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let csv = std::fs::read_to_string(directory.join("i.csv")).unwrap();
+            (json, filament_currents(&csv))
+        };
+
+        // The default is the unit excitation, and both forms agree.
+        let (default_json, port1) = run(bare, None);
+        assert_eq!(
+            default_json["currents"]["excitation"],
+            serde_json::json!([[1.0, 0.0], [0.0, 0.0]]),
+            "{solver}"
+        );
+        let (_, port2) = run(bare, Some("0,1"));
+        let (run_json, run_currents) = run(subcommand, Some("1,-1"));
+        let (bare_json, bare_currents) = run(bare, Some("1,-1"));
+        assert_eq!(run_json["currents"], bare_json["currents"], "{solver}");
+        assert_eq!(run_currents, bare_currents, "{solver}");
+
+        let mut seen = vec![port1.clone()];
+        for (spec, echo, combine) in cases {
+            let (json, currents) = run(bare, Some(spec));
+            assert_eq!(
+                json["currents"]["excitation"],
+                serde_json::json!(echo),
+                "{solver}: {spec}"
+            );
+            assert_eq!(currents.len(), port1.len(), "{solver}: {spec}");
+            // The distribution is the per-port ones combined as the
+            // excitation says — sign, order and phase included.
+            let mut gap = 0.0_f64;
+            for ((rows, p1), p2) in currents.iter().zip(&port1).zip(&port2) {
+                assert_eq!(rows.len(), p1.len(), "{solver}: {spec}");
+                for ((current, a), b) in rows.iter().zip(p1).zip(p2) {
+                    let expected = combine(*a, *b);
+                    gap = gap
+                        .max((current.0 - expected.0).abs())
+                        .max((current.1 - expected.1).abs());
+                }
+            }
+            assert!(
+                gap < 1e-8,
+                "{solver}: {spec} deviates from its linear combination by {gap:e}"
+            );
+            // And so it is a distribution of its own.
+            for other in &seen {
+                assert!(
+                    separation(&currents, other) > 1e-3,
+                    "{solver}: {spec} repeats another excitation's distribution"
+                );
+            }
+            seen.push(currents);
+
+            // Power balance: what the ports deliver through Z is what the
+            // filaments dissipate.
+            let excitation: Vec<(f64, f64)> = echo.iter().map(|[re, im]| (*re, *im)).collect();
+            for (index, entry) in json["currents"]["by_frequency"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+            {
+                let dissipated = entry["power_balance"]["dissipated_w"].as_f64().unwrap();
+                let delivered = delivered_power(&json, index, &excitation);
+                assert!(
+                    (delivered - dissipated).abs() <= 1e-9 * dissipated,
+                    "{solver}: {spec} at {} Hz: {delivered} vs {dissipated}",
+                    json["frequencies_hz"][index]
+                );
+                assert!(
+                    entry["power_balance"]["relative_residual"]
+                        .as_f64()
+                        .unwrap()
+                        < 1e-9,
+                    "{solver}: {spec}: {entry}"
+                );
+            }
+            // The sweep does not depend on the excitation.
+            assert_eq!(
+                json["impedance_ohm"], default_json["impedance_ohm"],
+                "{solver}: {spec}"
+            );
+        }
+    }
+
+    // Nor does `Zc.mat`.
+    let plain = fasterhenry(
+        &directory,
+        &[deck, "--solver", "iterative", "--zc-mat", "plain.mat"],
+    );
+    assert!(plain.status.success(), "{}", stderr(&plain));
+    let excited = fasterhenry(
+        &directory,
+        &[
+            deck,
+            "--solver",
+            "iterative",
+            "--zc-mat",
+            "excited.mat",
+            "--currents",
+            "i.csv",
+            "--excitation",
+            "1,0+1j",
+        ],
+    );
+    assert!(excited.status.success(), "{}", stderr(&excited));
+    assert_eq!(
+        std::fs::read(directory.join("plain.mat")).unwrap(),
+        std::fs::read(directory.join("excited.mat")).unwrap()
+    );
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// `--excitation` fails cleanly — non-zero exit, the diagnostic on stderr,
+/// no result on stdout — when there is no `--currents` for it to excite,
+/// or when it is not one finite phasor per port. Each diagnostic names
+/// `--excitation` and what is wrong.
+#[test]
+fn invalid_excitations_are_named_errors() {
+    let directory = scratch("excitation-refused");
+    let deck = fixture("twobar.inp");
+    let deck = deck.to_str().unwrap();
+
+    for (args, named) in [
+        // Without --currents, on both forms: the missing flag is named.
+        (
+            vec![deck, "--excitation", "1,-1"],
+            "--excitation needs --currents",
+        ),
+        (
+            vec!["run", deck, "--excitation", "1,-1"],
+            "--excitation needs --currents",
+        ),
+        // Wrong port count: expected and supplied, too few and too many.
+        (
+            vec!["run", deck, "--currents", "i.csv", "--excitation", "1"],
+            "1 entry, but the problem has 2 ports",
+        ),
+        (
+            vec![deck, "--currents", "i.csv", "--excitation", "1,0,0"],
+            "3 entries, but the problem has 2 ports",
+        ),
+        // Non-finite components.
+        (
+            vec!["run", deck, "--currents", "i.csv", "--excitation", "1,nan"],
+            "entry 2: 'nan' is not a finite phasor",
+        ),
+        (
+            vec!["run", deck, "--currents", "i.csv", "--excitation", "inf,1"],
+            "entry 1: 'inf' is not a finite phasor",
+        ),
+        // Malformed tokens.
+        (
+            vec!["run", deck, "--currents", "i.csv", "--excitation", "1,abc"],
+            "entry 2: 'abc' is not a phasor",
+        ),
+        (
+            vec!["run", deck, "--currents", "i.csv", "--excitation", "1;2"],
+            "entry 1: '1;2' is not a phasor",
+        ),
+        (
+            vec!["run", deck, "--currents", "i.csv", "--excitation", "1,2j3"],
+            "entry 2: '2j3' is not a phasor",
+        ),
+        (
+            vec!["run", deck, "--currents", "i.csv", "--excitation", "1,"],
+            "entry 2: '' is not a phasor",
+        ),
+    ] {
+        let output = fasterhenry(&directory, &args);
+        assert!(
+            !output.status.success(),
+            "{args:?} should have been refused, got {}",
+            stderr(&output)
+        );
+        let message = stderr(&output);
+        assert!(
+            message.contains("--excitation") && message.contains(named),
+            "{args:?}: {message}"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "{args:?}: no result on a refused run"
+        );
+    }
+
+    // A portless problem has nothing to excite, whatever the phasors.
+    let mut problem = fasterhenry_cli::read_inputs(&fixture("twobar.inp")).unwrap();
+    problem.ports.clear();
+    let document = directory.join("noports.json");
+    std::fs::write(&document, serde_json::to_string(&problem).unwrap()).unwrap();
+    let output = fasterhenry(
+        &directory,
+        &[
+            "run",
+            document.to_str().unwrap(),
+            "--currents",
+            "i.csv",
+            "--excitation",
+            "1",
+        ],
+    );
+    assert!(!output.status.success(), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(
+        message.contains("--excitation") && message.contains("no ports"),
+        "{message}"
+    );
+    assert!(output.stdout.is_empty());
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// Issue #295: a run with a conductivity model adds an additive
 /// `conductivity` object to its JSON — one entry per assigned segment with
 /// the model, its assumptions and the inputs, and the effective σ the segment

@@ -28,6 +28,7 @@ use fasterhenry::{
     CurrentSolution, IterativeParams, IterativeSystem, MeshSystem, Solver, SolverChoice,
     SweepResult,
 };
+use num_complex::Complex;
 
 /// Reads a problem from a file: `.inp`/`.fh` decks by extension, anything
 /// else as a JSON problem document. Decks are read with the default
@@ -191,12 +192,17 @@ impl System {
         .map_err(|error| error.to_string())
     }
 
-    /// Currents for 1 A into port 1, the other ports open.
-    fn unit_currents(&self, frequency: f64, ports: usize) -> Result<CurrentSolution, String> {
-        let excitation = fasterhenry::unit_excitation(ports);
+    /// Currents for the given port-current excitation (one peak phasor
+    /// per port, in port order); [`fasterhenry::unit_excitation`] for 1 A
+    /// into port 1, the other ports open.
+    fn currents(
+        &self,
+        frequency: f64,
+        excitation: &[Complex<f64>],
+    ) -> Result<CurrentSolution, String> {
         match self {
-            Self::Dense(system) => system.currents(frequency, &excitation),
-            Self::Iterative(system) => system.currents(frequency, &excitation),
+            Self::Dense(system) => system.currents(frequency, excitation),
+            Self::Iterative(system) => system.currents(frequency, excitation),
         }
         .map_err(|error| error.to_string())
     }
@@ -241,11 +247,12 @@ fn assemble_system(problem: &Problem, choice: SolverChoice) -> Result<System, St
 /// assembly: both solve paths and the `--currents` path assemble the same
 /// effective σ, and a model the solve refuses is refused here.
 ///
-/// [`run_reporting_with`] and [`run_with_currents`] both start here, so
-/// `fasterhenry run` and `fasterhenry run --currents` cannot disagree about
-/// which problems they accept or what they say when they refuse one — the
-/// same reason [`mod@fasterhenry::solve`] holds the sweep itself in one place
-/// for both solver paths (issue #368).
+/// [`run_reporting_with`], [`run_with_currents`] and
+/// [`run_with_currents_excitation`] all start here, so `fasterhenry run`,
+/// `fasterhenry run --currents` and a run with `--excitation` cannot
+/// disagree about which problems they accept or what they say when they
+/// refuse one — the same reason [`mod@fasterhenry::solve`] holds the sweep
+/// itself in one place for both solver paths (issue #368).
 fn prepared(
     problem: &Problem,
     frequency_override: Option<Vec<f64>>,
@@ -277,19 +284,54 @@ current_re_a,current_im_a,current_abs_a,j_abs_a_per_m2,power_w";
 /// warnings and the `currents` JSON block (per-frequency power balance,
 /// per-segment sums and per-conductor peak `|J|`; no per-filament table).
 /// Columns, units and conventions: `docs/output-formats.md`.
+///
+/// [`run_with_currents_excitation`] with its default excitation; see there
+/// for any other.
 pub fn run_with_currents(
     problem: &Problem,
     frequency_override: Option<Vec<f64>>,
     choice: SolverChoice,
     csv: &mut dyn std::io::Write,
 ) -> Result<(SweepResult, Vec<String>, serde_json::Value), String> {
+    run_with_currents_excitation(problem, frequency_override, choice, None, csv)
+}
+
+/// [`run_reporting_with`] that also computes the filament currents at every
+/// frequency for the port-current excitation `excitation`, and streams them
+/// to `csv` as [`run_with_currents`] does. Returns the sweep, the truncation
+/// warnings and the `currents` JSON block, whose `excitation` is the
+/// phasor applied, as `[re, im]` pairs in port order. Columns, units and
+/// conventions: `docs/output-formats.md`.
+///
+/// `excitation` is one peak phasor per port, in amperes and in port order —
+/// the CLI's `--excitation`. `None` is [`fasterhenry::unit_excitation`]: 1 A
+/// into port 1 with the other ports open. An explicit excitation is
+/// validated before anything is assembled or written — one finite phasor
+/// per port, a named error otherwise — so a refused one leaves `csv`
+/// untouched. The sweep and the warnings do not depend on the excitation;
+/// only the CSV and the `currents` block do.
+pub fn run_with_currents_excitation(
+    problem: &Problem,
+    frequency_override: Option<Vec<f64>>,
+    choice: SolverChoice,
+    excitation: Option<&[Complex<f64>]>,
+    csv: &mut dyn std::io::Write,
+) -> Result<(SweepResult, Vec<String>, serde_json::Value), String> {
+    let ports = problem.ports.len();
+    let excitation = match excitation {
+        Some(phasors) => {
+            check_excitation(phasors, ports)?;
+            phasors.to_vec()
+        }
+        None => fasterhenry::unit_excitation(ports),
+    };
     let (frequencies, system, warnings) = prepared(problem, frequency_override, choice)?;
     let result = system.sweep(&frequencies)?;
     let io = |error: std::io::Error| format!("cannot write currents CSV: {error}");
     writeln!(csv, "{CURRENTS_CSV_HEADER}").map_err(io)?;
     let mut blocks = Vec::with_capacity(frequencies.len());
     for &frequency in &frequencies {
-        let solution = system.unit_currents(frequency, problem.ports.len())?;
+        let solution = system.currents(frequency, &excitation)?;
         for f in &solution.filaments {
             writeln!(
                 csv,
@@ -318,15 +360,53 @@ pub fn run_with_currents(
     }
     csv.flush().map_err(io)?;
     let block = serde_json::json!({
-        "excitation": "1 A (peak phasor) into port 1, other ports open",
+        "excitation": excitation.iter().map(|p| [p.re, p.im]).collect::<Vec<_>>(),
         "power_convention": "time-average, peak phasors: P = 0.5*|I|^2*R",
         "by_frequency": blocks,
     });
     Ok((result, warnings, block))
 }
 
+/// Checks an explicit port-current excitation against a problem's `ports`:
+/// one finite phasor per port. The messages name `--excitation`, the flag
+/// that carries an excitation, and say what to give instead.
+fn check_excitation(excitation: &[Complex<f64>], ports: usize) -> Result<(), String> {
+    if ports == 0 {
+        return Err(
+            "--excitation: the problem has no ports: give .external in the deck or ports in the document"
+                .to_string(),
+        );
+    }
+    if excitation.len() != ports {
+        return Err(format!(
+            "--excitation: {} {}, but the problem has {ports} port{}: give one phasor per port, \
+             in port order",
+            excitation.len(),
+            if excitation.len() == 1 {
+                "entry"
+            } else {
+                "entries"
+            },
+            if ports == 1 { "" } else { "s" }
+        ));
+    }
+    match excitation
+        .iter()
+        .position(|phasor| !(phasor.re.is_finite() && phasor.im.is_finite()))
+    {
+        Some(index) => Err(format!(
+            "--excitation: entry {} is not finite: each component must be a finite number of \
+             amperes",
+            index + 1
+        )),
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{Complex, Problem, SweepResult};
+
     #[test]
     fn cli_definition_is_valid() {
         use clap::CommandFactory;
@@ -376,5 +456,138 @@ Ev Nt Nb w=0.2 h=0.2
         assert_eq!(plain(&path).unwrap(), problem);
         assert_eq!(with(&path, Default::default()).unwrap(), problem);
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// The two-port coupled-conductor fixture of the CLI's integration
+    /// tests: two parallel bars, one port each.
+    fn twobar() -> Problem {
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/twobar.inp");
+        crate::read_inputs(&fixture).unwrap()
+    }
+
+    /// `½ Re(Iᴴ Z I)` from the sweep's own impedance matrix at frequency
+    /// `index`: the power the ports deliver for `excitation`.
+    fn delivered_power(result: &SweepResult, index: usize, excitation: &[Complex<f64>]) -> f64 {
+        let omega = std::f64::consts::TAU * result.frequencies_hz[index];
+        let resistance = result.resistance(index);
+        let inductance = result.inductance(index).unwrap();
+        let impedance =
+            |i: usize, j: usize| Complex::new(resistance[(i, j)], omega * inductance[(i, j)]);
+        excitation
+            .iter()
+            .enumerate()
+            .map(|(i, port_i)| {
+                let voltage: Complex<f64> = excitation
+                    .iter()
+                    .enumerate()
+                    .map(|(j, port_j)| impedance(i, j) * port_j)
+                    .sum();
+                0.5 * (port_i.conj() * voltage).re
+            })
+            .sum()
+    }
+
+    /// An explicit excitation reaches both solve paths and is echoed as the
+    /// phasor applied; the power it delivers through the sweep's own `Z`
+    /// is the power its filament currents dissipate, on the dense and the
+    /// GMRES path alike, and no multi-port distribution is the default one
+    /// (issue #500).
+    #[test]
+    fn explicit_excitation_reaches_both_paths_and_balances_against_z() {
+        use crate::{run_with_currents_excitation, SolverChoice};
+
+        let problem = twobar();
+        let c = |re: f64, im: f64| Complex::new(re, im);
+        for choice in [SolverChoice::Dense, SolverChoice::Iterative] {
+            let run = |excitation: Option<&[Complex<f64>]>| {
+                let mut csv = Vec::new();
+                let (result, _, block) =
+                    run_with_currents_excitation(&problem, None, choice, excitation, &mut csv)
+                        .unwrap();
+                (result, block, String::from_utf8(csv).unwrap())
+            };
+            let (_, default_block, default_csv) = run(None);
+            assert_eq!(
+                default_block["excitation"],
+                serde_json::json!([[1.0, 0.0], [0.0, 0.0]]),
+                "{choice:?}"
+            );
+            for excitation in [
+                [c(1.0, 0.0), c(-1.0, 0.0)],
+                [c(1.0, 0.0), c(1.0, 0.0)],
+                [c(0.0, 0.0), c(1.0, 0.0)],
+                [c(1.0, 0.0), c(0.0, 1.0)],
+            ] {
+                let (result, block, csv) = run(Some(&excitation));
+                let echo: Vec<[f64; 2]> = excitation.iter().map(|p| [p.re, p.im]).collect();
+                assert_eq!(block["excitation"], serde_json::json!(echo), "{choice:?}");
+                assert_ne!(csv, default_csv, "{choice:?}: {excitation:?}");
+                for (index, entry) in block["by_frequency"].as_array().unwrap().iter().enumerate() {
+                    let balance = &entry["power_balance"];
+                    let dissipated = balance["dissipated_w"].as_f64().unwrap();
+                    let delivered = delivered_power(&result, index, &excitation);
+                    assert!(
+                        (delivered - dissipated).abs() <= 1e-9 * dissipated,
+                        "{choice:?}: {excitation:?} at {} Hz: {delivered} vs {dissipated}",
+                        result.frequencies_hz[index]
+                    );
+                    assert!(
+                        balance["relative_residual"].as_f64().unwrap() < 1e-9,
+                        "{choice:?}: {excitation:?}: {balance}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// An explicit excitation is validated before anything is assembled or
+    /// written: a wrong length is reported with both counts, a non-finite
+    /// entry by position and a portless problem by name, each leaving the
+    /// CSV sink untouched. [`run_with_currents`] is the default excitation.
+    #[test]
+    fn explicit_excitation_is_validated_before_assembly() {
+        use crate::{run_with_currents, run_with_currents_excitation, SolverChoice};
+
+        let c = |re: f64, im: f64| Complex::new(re, im);
+        let mut problem = twobar();
+        let refused = |problem: &Problem, excitation: &[Complex<f64>]| {
+            let mut csv = Vec::new();
+            let error = run_with_currents_excitation(
+                problem,
+                None,
+                SolverChoice::Dense,
+                Some(excitation),
+                &mut csv,
+            )
+            .expect_err("a wrong excitation cannot be solved");
+            assert!(csv.is_empty(), "guard fires before the CSV header: {error}");
+            error
+        };
+
+        let error = refused(&problem, &[c(1.0, 0.0)]);
+        assert!(
+            error.contains("--excitation")
+                && error.contains("1 entry")
+                && error.contains("2 ports"),
+            "{error}"
+        );
+        let error = refused(&problem, &[c(1.0, 0.0), c(0.0, f64::INFINITY)]);
+        assert!(
+            error.contains("--excitation") && error.contains("entry 2") && error.contains("finite"),
+            "{error}"
+        );
+        problem.ports.clear();
+        let error = refused(&problem, &[c(1.0, 0.0)]);
+        assert!(error.contains("no ports"), "{error}");
+
+        let problem = twobar();
+        let (plain, _, plain_block) =
+            run_with_currents(&problem, None, SolverChoice::Auto, &mut Vec::new()).unwrap();
+        let (default, _, default_block) =
+            run_with_currents_excitation(&problem, None, SolverChoice::Auto, None, &mut Vec::new())
+                .unwrap();
+        assert_eq!(plain.without_timing(), default.without_timing());
+        assert_eq!(plain_block, default_block);
     }
 }

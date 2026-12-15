@@ -14,6 +14,7 @@
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use fasterhenry::SolverChoice;
+use num_complex::Complex;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
@@ -107,11 +108,19 @@ pub struct RunArgs {
     pub spice_freq: Option<f64>,
     /// Write the filament currents as CSV (one row per filament per
     /// frequency, streamed) for 1 A into port 1 with the other ports open,
-    /// and add a `currents` block (power balance, per-segment sums,
-    /// per-conductor peak current density) to the JSON result. Columns,
-    /// units and the power convention are in `docs/output-formats.md`.
+    /// or for the port currents `--excitation` gives, and add a `currents`
+    /// block (power balance, per-segment sums, per-conductor peak current
+    /// density) to the JSON result. Columns, units and the power
+    /// convention are in `docs/output-formats.md`.
     #[arg(long, value_name = "OUT_CSV")]
     pub currents: Option<PathBuf>,
+    /// The port currents `--currents` solves for: one peak phasor per
+    /// port, in amperes, in port order. An entry is a real literal (`1`,
+    /// `-1`, `2.5e-3`), rectangular `re+imj` / `re-imj` (`0+1j`, `1-2j`)
+    /// or pure imaginary `imj` (`1j`); `1,-1` is differential and `1,1`
+    /// common mode. Default: 1 A into port 1, the other ports open
+    #[arg(long, value_name = "PHASORS", allow_hyphen_values = true)]
+    pub excitation: Option<String>,
     /// Which solve path to use. `auto` keeps the dense path up to
     /// `fasterhenry::DENSE_PATH_MAX_FILAMENTS` filaments and switches to
     /// the matrix-free precorrected-FFT + GMRES path above it; `dense`
@@ -250,4 +259,143 @@ pub fn version() -> &'static str {
         )
         .into_boxed_str(),
     )
+}
+
+/// Parses an `--excitation` value: comma-separated per-port peak phasors
+/// in amperes, in port order. An entry is a real literal (`1`, `-1`,
+/// `2.5e-3`), rectangular `re+imj` / `re-imj` (`0+1j`, `1-2j`) or pure
+/// imaginary `imj` (`1j`, `-2.5e-3j`); whitespace around an entry is
+/// ignored. `nan`, `inf` and anything else are errors naming the entry.
+pub fn parse_excitation(spec: &str) -> Result<Vec<Complex<f64>>, String> {
+    spec.split(',')
+        .enumerate()
+        .map(|(index, entry)| {
+            parse_phasor(entry).map_err(|message| format!("entry {}: {message}", index + 1))
+        })
+        .collect()
+}
+
+/// One entry of an `--excitation` value; see [`parse_excitation`].
+fn parse_phasor(entry: &str) -> Result<Complex<f64>, String> {
+    let text = entry.trim();
+    let malformed = || {
+        format!(
+            "'{text}' is not a phasor: expected a real such as -1 or 2.5e-3, \
+             or rectangular such as 0+1j, 1-2j or 1j"
+        )
+    };
+    let (real, imaginary) = match text.strip_suffix(['j', 'J']) {
+        Some(body) => match split_real_imaginary(body) {
+            Some(at) => (&body[..at], &body[at..]),
+            // Pure imaginary: the entry's sign belongs to the imaginary part.
+            None => ("0", body),
+        },
+        None => (text, "0"),
+    };
+    let component = |part: &str| part.trim().parse::<f64>().map_err(|_| malformed());
+    let phasor = Complex::new(component(real)?, component(imaginary)?);
+    if phasor.re.is_finite() && phasor.im.is_finite() {
+        Ok(phasor)
+    } else {
+        Err(format!(
+            "'{text}' is not a finite phasor: each component must be a finite number of amperes"
+        ))
+    }
+}
+
+/// Where the body of a `j`-suffixed entry (the `j` removed) splits into its
+/// real and imaginary parts: the first `+` or `-` that neither leads the
+/// entry nor signs an exponent. `None` for a pure imaginary entry.
+fn split_real_imaginary(body: &str) -> Option<usize> {
+    let bytes = body.as_bytes();
+    (1..bytes.len())
+        .find(|&at| matches!(bytes[at], b'+' | b'-') && !matches!(bytes[at - 1], b'e' | b'E'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_excitation;
+    use num_complex::Complex;
+
+    fn c(re: f64, im: f64) -> Complex<f64> {
+        Complex::new(re, im)
+    }
+
+    #[test]
+    fn real_entries_including_signed_and_exponent_forms() {
+        assert_eq!(
+            parse_excitation("1,-1").unwrap(),
+            vec![c(1.0, 0.0), c(-1.0, 0.0)]
+        );
+        assert_eq!(
+            parse_excitation("-1,1").unwrap(),
+            vec![c(-1.0, 0.0), c(1.0, 0.0)]
+        );
+        assert_eq!(
+            parse_excitation(" 0 , 2.5e-3 ").unwrap(),
+            vec![c(0.0, 0.0), c(2.5e-3, 0.0)]
+        );
+        assert_eq!(parse_excitation("+1.5").unwrap(), vec![c(1.5, 0.0)]);
+        assert_eq!(
+            parse_excitation(".5,-.5").unwrap(),
+            vec![c(0.5, 0.0), c(-0.5, 0.0)]
+        );
+    }
+
+    #[test]
+    fn rectangular_and_pure_imaginary_entries() {
+        assert_eq!(
+            parse_excitation("1,0+1j").unwrap(),
+            vec![c(1.0, 0.0), c(0.0, 1.0)]
+        );
+        assert_eq!(
+            parse_excitation("1-2j,1+2J").unwrap(),
+            vec![c(1.0, -2.0), c(1.0, 2.0)]
+        );
+        assert_eq!(parse_excitation("-1-1j").unwrap(), vec![c(-1.0, -1.0)]);
+        // An exponent's sign is not the split.
+        assert_eq!(
+            parse_excitation("1.5e-3-2.5e-3j,1e+3+2j").unwrap(),
+            vec![c(1.5e-3, -2.5e-3), c(1e3, 2.0)]
+        );
+        assert_eq!(
+            parse_excitation("1j,-2.5e-3j,1e-3j").unwrap(),
+            vec![c(0.0, 1.0), c(0.0, -2.5e-3), c(0.0, 1e-3)]
+        );
+    }
+
+    #[test]
+    fn malformed_entries_name_their_position() {
+        for (spec, entry) in [
+            ("1,abc", "entry 2"),
+            ("1,2j3", "entry 2"),
+            ("1;2", "entry 1"),
+            ("1,", "entry 2"),
+            ("", "entry 1"),
+            ("1,+", "entry 2"),
+            ("1,+j", "entry 2"),
+            ("j", "entry 1"),
+            ("1,1+2i", "entry 2"),
+        ] {
+            let error = parse_excitation(spec).unwrap_err();
+            assert!(error.starts_with(entry), "{spec:?}: {error}");
+            assert!(error.contains("not a phasor"), "{spec:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn non_finite_entries_are_refused_by_name() {
+        for (spec, named) in [
+            ("1,nan", "'nan'"),
+            ("inf,1", "'inf'"),
+            ("-Infinity,1", "'-Infinity'"),
+            ("1,NANj", "'NANj'"),
+            ("1,0+infj", "'0+infj'"),
+            ("1e308,1e309", "'1e309'"),
+        ] {
+            let error = parse_excitation(spec).unwrap_err();
+            assert!(error.contains("not a finite phasor"), "{spec:?}: {error}");
+            assert!(error.contains(named), "{spec:?}: {error}");
+        }
+    }
 }
