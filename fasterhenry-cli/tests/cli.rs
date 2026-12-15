@@ -1011,6 +1011,14 @@ fn invalid_excitations_are_named_errors() {
     let directory = scratch("excitation-refused");
     let deck = fixture("twobar.inp");
     let deck = deck.to_str().unwrap();
+    let csv = directory.join("i.csv");
+    let valid = fasterhenry(
+        &directory,
+        &["run", deck, "--currents", "i.csv", "--excitation", "-1,1"],
+    );
+    assert!(valid.status.success(), "{}", stderr(&valid));
+    let original_csv = std::fs::read(&csv).unwrap();
+    assert!(!original_csv.is_empty());
 
     for (args, named) in [
         // Without --currents, on both forms: the missing flag is named.
@@ -1073,6 +1081,10 @@ fn invalid_excitations_are_named_errors() {
             output.stdout.is_empty(),
             "{args:?}: no result on a refused run"
         );
+        assert!(
+            std::fs::read(&csv).unwrap() == original_csv,
+            "{args:?}: refusal changed the existing currents CSV"
+        );
     }
 
     // A portless problem has nothing to excite, whatever the phasors.
@@ -1098,6 +1110,10 @@ fn invalid_excitations_are_named_errors() {
         "{message}"
     );
     assert!(output.stdout.is_empty());
+    assert!(
+        std::fs::read(&csv).unwrap() == original_csv,
+        "portless problem changed the existing currents CSV"
+    );
     std::fs::remove_dir_all(&directory).unwrap();
 }
 

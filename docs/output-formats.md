@@ -96,7 +96,8 @@ an entry is ignored. A negative first entry may be written as is
 The entries must number exactly as the problem has ports — a mismatch is
 refused with both counts, a problem without ports with its own message —
 and every component must be finite; `nan`, `inf` and anything else are
-refused by position. `--excitation` needs `--currents`: it is only the
+refused by position. A rejected excitation leaves an existing currents CSV
+untouched. `--excitation` needs `--currents`: it is only the
 excitation the filament currents are solved for, and the impedance sweep
 (`impedance_ohm`, `Zc.mat`, the SPICE stamp) does not depend on it.
 
@@ -137,8 +138,9 @@ port-2-only ones.
 
 `excitation` is the phasor applied, as one `[re, im]` pair (amperes, peak)
 per port in port order — the default run prints `[[1.0, 0.0], [0.0, 0.0]]`
-on a two-port deck. (It was a descriptive string before `--excitation`
-existed.) `by_frequency[k]` holds `frequency_hz`, `power_balance`
+on a two-port deck. The Workbench's CLI JSON download uses the same numeric
+pairs. (The field previously held a string.) `by_frequency[k]` holds
+`frequency_hz`, `power_balance`
 (`dissipated_w = Σ½\|I\|²R`, `input_w = ½Re(I_pᴴV_p)`, `relative_residual`),
 `segments` (summed current and power per segment) and `conductors` (peak `\|J\|`
 and its filament and location). Keys are written in alphabetical order, as in

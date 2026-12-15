@@ -370,7 +370,7 @@ pub fn run_with_currents_excitation(
 /// Checks an explicit port-current excitation against a problem's `ports`:
 /// one finite phasor per port. The messages name `--excitation`, the flag
 /// that carries an excitation, and say what to give instead.
-fn check_excitation(excitation: &[Complex<f64>], ports: usize) -> Result<(), String> {
+pub fn check_excitation(excitation: &[Complex<f64>], ports: usize) -> Result<(), String> {
     if ports == 0 {
         return Err(
             "--excitation: the problem has no ports: give .external in the deck or ports in the document"

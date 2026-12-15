@@ -13,7 +13,8 @@ use fasterhenry_cli::materials::apply_conductivity;
 use fasterhenry_cli::outputs::{validate_destinations, Destination};
 use fasterhenry_cli::spice::{subckt_name_from_path, write_spice_subckt};
 use fasterhenry_cli::{
-    read_inputs_reporting_with, run_reporting_with, run_with_currents_excitation, solver_for,
+    check_excitation, read_inputs_reporting_with, run_reporting_with, run_with_currents_excitation,
+    solver_for,
 };
 
 fn main() -> anyhow::Result<()> {
@@ -54,7 +55,7 @@ fn main() -> anyhow::Result<()> {
 
     // The excitation is only what the filament currents are solved for, so
     // it is nothing without them; its text is parsed before any input is
-    // read, and its port count is checked against the problem by the solve.
+    // read, and its port count is checked before opening the currents CSV.
     let excitation = match (&excitation, &currents) {
         (Some(spec), Some(_)) => {
             Some(parse_excitation(spec).map_err(|m| anyhow::anyhow!("--excitation: {m}"))?)
@@ -90,6 +91,10 @@ fn main() -> anyhow::Result<()> {
     }
     let (result, warnings, currents_block) = match &currents {
         Some(path) => {
+            if let Some(phasors) = &excitation {
+                check_excitation(phasors, problem.ports.len())
+                    .map_err(|m| anyhow::anyhow!("{m}"))?;
+            }
             let file = std::fs::File::create(path)
                 .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", path.display()))?;
             let mut writer = std::io::BufWriter::new(file);

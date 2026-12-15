@@ -415,7 +415,7 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
         obj.insert(
             "currents".to_owned(),
             serde_json::json!({
-                "excitation": format!("{:?}", excitation.iter().map(|c| [c.re, c.im]).collect::<Vec<_>>()),
+                "excitation": excitation.iter().map(|c| [c.re, c.im]).collect::<Vec<_>>(),
                 "power_convention": "time-average, peak phasors: P = 0.5*|I|^2*R",
                 "by_frequency": cli_currents_blocks,
             }),
@@ -459,6 +459,29 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
 mod tests {
     use super::*;
     use fasterhenry_cli::materials::{Assignment, Material};
+
+    #[test]
+    fn cli_json_exports_numeric_excitation_pairs_in_port_order() {
+        let deck = include_str!("../../fasterhenry-cli/tests/data/twobar.inp");
+        let quadrature = [[1.0, 0.0], [0.0, 1.0]];
+        for (excitation, expected) in [
+            (Some(quadrature.to_vec()), quadrature),
+            (None, [[1.0, 0.0], [0.0, 0.0]]),
+        ] {
+            let resp = solve_request(SolveRequest {
+                deck: Some(deck.to_owned()),
+                excitation,
+                ..SolveRequest::default()
+            });
+            let SolveResponse::Ok(payload) = resp else {
+                panic!("expected Ok, got {resp:?}");
+            };
+            assert_eq!(
+                payload.cli_json["currents"]["excitation"],
+                serde_json::json!(expected)
+            );
+        }
+    }
 
     #[test]
     fn solves_two_turn_spiral_and_emits_filaments_and_spice() {
