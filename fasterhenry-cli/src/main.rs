@@ -7,13 +7,14 @@
 
 #![forbid(unsafe_code)]
 
-use fasterhenry_cli::cli::{Invocation, RunArgs};
+use fasterhenry_cli::cli::{parse_excitation, Invocation, RunArgs};
 use fasterhenry_cli::inp::{decade_sweep, ParseOptions};
 use fasterhenry_cli::materials::apply_conductivity;
 use fasterhenry_cli::outputs::{validate_destinations, Destination};
 use fasterhenry_cli::spice::{subckt_name_from_path, write_spice_subckt};
 use fasterhenry_cli::{
-    read_inputs_reporting_with, run_reporting_with, run_with_currents, solver_for,
+    check_excitation, read_inputs_reporting_with, run_reporting_with, run_with_currents_excitation,
+    solver_for,
 };
 
 fn main() -> anyhow::Result<()> {
@@ -29,6 +30,7 @@ fn main() -> anyhow::Result<()> {
         spice,
         spice_freq,
         currents,
+        excitation,
         solver,
         fasthenry_compat,
     } = invocation.into_args();
@@ -50,6 +52,20 @@ fn main() -> anyhow::Result<()> {
     .filter_map(|(role, path)| path.map(|path| Destination { role, path }))
     .collect();
     validate_destinations(&input, &destinations).map_err(|m| anyhow::anyhow!("{m}"))?;
+
+    // The excitation is only what the filament currents are solved for, so
+    // it is nothing without them; its text is parsed before any input is
+    // read, and its port count is checked before opening the currents CSV.
+    let excitation = match (&excitation, &currents) {
+        (Some(spec), Some(_)) => {
+            Some(parse_excitation(spec).map_err(|m| anyhow::anyhow!("--excitation: {m}"))?)
+        }
+        (Some(_), None) => anyhow::bail!(
+            "--excitation needs --currents <OUT_CSV>: it is the excitation the filament currents \
+             are solved for"
+        ),
+        (None, _) => None,
+    };
 
     let options = ParseOptions { fasthenry_compat };
     let (mut problem, parse_warnings) =
@@ -75,12 +91,21 @@ fn main() -> anyhow::Result<()> {
     }
     let (result, warnings, currents_block) = match &currents {
         Some(path) => {
+            if let Some(phasors) = &excitation {
+                check_excitation(phasors, problem.ports.len())
+                    .map_err(|m| anyhow::anyhow!("{m}"))?;
+            }
             let file = std::fs::File::create(path)
                 .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", path.display()))?;
             let mut writer = std::io::BufWriter::new(file);
-            let (result, warnings, block) =
-                run_with_currents(&problem, override_frequencies, choice, &mut writer)
-                    .map_err(|m| anyhow::anyhow!("{m}"))?;
+            let (result, warnings, block) = run_with_currents_excitation(
+                &problem,
+                override_frequencies,
+                choice,
+                excitation.as_deref(),
+                &mut writer,
+            )
+            .map_err(|m| anyhow::anyhow!("{m}"))?;
             (result, warnings, Some(block))
         }
         None => {

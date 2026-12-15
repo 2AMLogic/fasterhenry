@@ -272,6 +272,7 @@ dependencies = [
  "anyhow",
  "clap",
  "fasterhenry",
+ "num-complex",
  "serde",
  "serde_json",
  "thiserror",

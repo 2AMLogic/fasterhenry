@@ -18,6 +18,32 @@ enforces this over every published document.
 
 ## [Unreleased]
 
+### Added
+
+- `--excitation <PHASORS>` gives `--currents` any multi-port current
+  excitation (issue #500): one peak phasor per port, in amperes and in port
+  order, each a real literal (`1`, `-1`, `2.5e-3`), rectangular `0+1j` /
+  `1-2j` or pure imaginary `1j`. Until now the CLI hardcoded 1 A into port 1
+  with the other ports open, so a return conductor's crowding could not be
+  inspected under differential (`1,-1`), common-mode (`1,1`),
+  port-2-only (`0,1`) or quadrature (`1,0+1j`) excitation — all of which
+  `fasterhenry::MeshSystem::currents` and `IterativeSystem::currents` could
+  already solve. The phasors must number exactly as the problem has ports
+  and be finite; a mismatch, a non-finite or malformed entry, a portless
+  problem, or `--excitation` without `--currents`, is a named error and
+  nothing is solved. The library entry point is
+  `fasterhenry_cli::run_with_currents_excitation`, which validates an
+  explicit excitation before anything is assembled;
+  `run_with_currents` is unchanged. The impedance sweep, `Zc.mat` and the
+  SPICE stamp do not depend on the excitation.
+- **Change in the `currents` JSON block**: `excitation` is now the phasor
+  applied, as one numeric `[re, im]` pair (amperes, peak) per port in port
+  order — `[[1.0, 0.0], [0.0, 0.0]]` for the default on a two-port deck —
+  where it was the descriptive string `"1 A (peak phasor) into port 1,
+  other ports open"`. A consumer reading that string must read the array
+  instead. The schema is in
+  [`docs/output-formats.md`](https://github.com/2AMLogic/fasterhenry/blob/main/docs/output-formats.md).
+
 ## [0.2.0] - 2026-12-08
 
 ### Added

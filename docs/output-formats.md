@@ -66,13 +66,40 @@ exports `v1_2`, while a simple stem such as `spiral.inp` exports
 stamp is exact for AC analysis at `--spice-freq` by construction); a
 frequency-dependent rerun is a re-export.
 
-## `--currents out.csv` — filament currents
+## `--currents out.csv [--excitation PHASORS]` — filament currents
 
 Exposes the loop/filament currents the solve already determines (no new
-physics) for **1 A into port 1, every other port open**, at every frequency of
-the sweep. Library equivalents: `MeshSystem::currents` and
-`IterativeSystem::currents` (`fasterhenry::currents`), which take any
-port-current vector.
+physics) for a port-current excitation, at every frequency of the sweep.
+By default that is **1 A into port 1, every other port open**;
+`--excitation` names any other, real or complex, multi-port excitation.
+Library equivalents: `MeshSystem::currents` and `IterativeSystem::currents`
+(`fasterhenry::currents`), which take any port-current vector, and
+`fasterhenry_cli::run_with_currents_excitation`, the entry point behind the
+flag.
+
+**`--excitation <PHASORS>`** is one peak phasor per port, in **port order**
+(the order of the rows of the impedance matrix: the `.external` lines in
+deck order, or the `ports` of a JSON document), in amperes, comma-separated.
+An entry is a real literal (`1`, `-1`, `2.5e-3`), rectangular `re+imj` /
+`re-imj` (`0+1j`, `1-2j`) or pure imaginary `imj` (`1j`); whitespace around
+an entry is ignored. A negative first entry may be written as is
+(`--excitation -1,1`). So, on a two-port deck:
+
+| `--excitation` | meaning |
+|---|---|
+| (omitted) | `1,0`: 1 A into port 1, port 2 open |
+| `1,-1` | differential: 1 A into port 1, out of port 2 |
+| `1,1` | common mode |
+| `0,1` | port 2 alone |
+| `1,0+1j` | quadrature |
+
+The entries must number exactly as the problem has ports — a mismatch is
+refused with both counts, a problem without ports with its own message —
+and every component must be finite; `nan`, `inf` and anything else are
+refused by position. A rejected excitation leaves an existing currents CSV
+untouched. `--excitation` needs `--currents`: it is only the
+excitation the filament currents are solved for, and the impedance sweep
+(`impedance_ohm`, `Zc.mat`, the SPICE stamp) does not depend on it.
 
 **CSV**, streamed (one frequency's rows are in memory at a time), header then
 one row per filament per frequency:
@@ -88,18 +115,43 @@ one row per filament per frequency:
 
 **Convention.** Currents are *peak* phasor amplitudes for the stated excitation;
 power is time-average power for peak phasors, `½\|I\|²R` (with RMS phasors it
-would be `\|I\|²R`).
+would be `\|I\|²R`). The currents are linear in the excitation: a run with
+`1,-1` gives, filament by filament, the port-1-only currents minus the
+port-2-only ones.
 
 **JSON.** With the flag, the result gains a top-level `currents` object:
-`by_frequency[k]` holds `frequency_hz`, `power_balance`
+
+```
+"currents": {
+  "excitation": [[1.0, 0.0], [-1.0, 0.0]],
+  "power_convention": "time-average, peak phasors: P = 0.5*|I|^2*R",
+  "by_frequency": [
+    {
+      "frequency_hz": 1e6,
+      "power_balance": { "dissipated_w": …, "input_w": …, "relative_residual": … },
+      "conductors": [ … ],
+      "segments": [ … ]
+    }
+  ]
+}
+```
+
+`excitation` is the phasor applied, as one `[re, im]` pair (amperes, peak)
+per port in port order — the default run prints `[[1.0, 0.0], [0.0, 0.0]]`
+on a two-port deck. The Workbench's CLI JSON download uses the same numeric
+pairs. (The field previously held a string.) `by_frequency[k]` holds
+`frequency_hz`, `power_balance`
 (`dissipated_w = Σ½\|I\|²R`, `input_w = ½Re(I_pᴴV_p)`, `relative_residual`),
 `segments` (summed current and power per segment) and `conductors` (peak `\|J\|`
-and its filament and location). The block is additive: without the flag the
+and its filament and location). Keys are written in alphabetical order, as in
+the `conductivity` block. The block is additive: without the flag the
 JSON, `Zc.mat` and SPICE outputs are unchanged and `schema_version` stays 1.
 
 **Power balance tolerance.** Dense path: `relative_residual ≲ 1e-9` on the
 validation fixtures. Iterative path: bounded by a small multiple of the GMRES
-relative-residual tolerance (default `1e-10`), not by machine epsilon.
+relative-residual tolerance (default `1e-10`), not by machine epsilon. On
+either path `½Re(I_pᴴ Z I_p)`, from the sweep's own `impedance_ohm`, equals
+`power_balance.dissipated_w` to within that tolerance.
 
 ## `conductivity` — effective conductivity of a modeled run
 
