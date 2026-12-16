@@ -19,7 +19,7 @@ use fasterhenry::{
 use fasterhenry_cli::inp::{self, ParseOptions};
 use fasterhenry_cli::materials::{self, Conductivity, ConductivityReport};
 use fasterhenry_cli::spice::{subckt_name_from_path, write_spice_subckt, FALLBACK_SUBCKT_NAME};
-use fasterhenry_cli::Problem;
+use fasterhenry_cli::{currents_block, currents_frequency_summary, Problem};
 use num_complex::Complex;
 use serde::{Deserialize, Serialize};
 
@@ -388,12 +388,7 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
             power_w.push(fc.power_w as f32);
         }
 
-        cli_currents_blocks.push(serde_json::json!({
-            "frequency_hz": freq,
-            "power_balance": sol.power_balance,
-            "conductors": sol.conductors,
-            "segments": sol.segments,
-        }));
+        cli_currents_blocks.push(currents_frequency_summary(&sol));
 
         let spice_subckt = write_spice_subckt(&sweep_result, k, &subckt_name);
         by_frequency.push(FrequencyFrame {
@@ -414,11 +409,7 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
     if let Some(obj) = cli_json.as_object_mut() {
         obj.insert(
             "currents".to_owned(),
-            serde_json::json!({
-                "excitation": excitation.iter().map(|c| [c.re, c.im]).collect::<Vec<_>>(),
-                "power_convention": "time-average, peak phasors: P = 0.5*|I|^2*R",
-                "by_frequency": cli_currents_blocks,
-            }),
+            currents_block(&excitation, cli_currents_blocks),
         );
         if let Some(ref report) = conductivity_report {
             obj.insert(
@@ -463,23 +454,51 @@ mod tests {
     #[test]
     fn cli_json_exports_numeric_excitation_pairs_in_port_order() {
         let deck = include_str!("../../fasterhenry-cli/tests/data/twobar.inp");
+        let problem = Problem::from(inp::parse(deck).unwrap());
         let quadrature = [[1.0, 0.0], [0.0, 1.0]];
+        let frequencies = [1e6, 1e8, 1e9];
         for (excitation, expected) in [
             (Some(quadrature.to_vec()), quadrature),
             (None, [[1.0, 0.0], [0.0, 0.0]]),
         ] {
-            let resp = solve_request(SolveRequest {
-                deck: Some(deck.to_owned()),
-                excitation,
-                ..SolveRequest::default()
+            let phasors = excitation.as_ref().map(|pairs| {
+                pairs
+                    .iter()
+                    .map(|&[re, im]| Complex::new(re, im))
+                    .collect::<Vec<_>>()
             });
-            let SolveResponse::Ok(payload) = resp else {
-                panic!("expected Ok, got {resp:?}");
-            };
-            assert_eq!(
-                payload.cli_json["currents"]["excitation"],
-                serde_json::json!(expected)
-            );
+            for solver in [SolverChoice::Dense, SolverChoice::Iterative] {
+                let resp = solve_request(SolveRequest {
+                    deck: Some(deck.to_owned()),
+                    frequencies_hz: Some(frequencies.to_vec()),
+                    excitation: excitation.clone(),
+                    solver,
+                    ..SolveRequest::default()
+                });
+                let SolveResponse::Ok(payload) = resp else {
+                    panic!("expected Ok, got {resp:?}");
+                };
+                assert_eq!(
+                    payload.cli_json["currents"]["excitation"],
+                    serde_json::json!(expected)
+                );
+                let (_, _, cli_block) = fasterhenry_cli::run_with_currents_excitation(
+                    &problem,
+                    Some(frequencies.to_vec()),
+                    solver,
+                    phasors.as_deref(),
+                    &mut Vec::new(),
+                )
+                .unwrap();
+                assert_eq!(
+                    cli_block["by_frequency"].as_array().unwrap().len(),
+                    frequencies.len()
+                );
+                assert_eq!(
+                    payload.cli_json["currents"], cli_block,
+                    "{solver:?}, excitation {excitation:?}"
+                );
+            }
         }
     }
 

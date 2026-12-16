@@ -75,7 +75,9 @@ By default that is **1 A into port 1, every other port open**;
 Library equivalents: `MeshSystem::currents` and `IterativeSystem::currents`
 (`fasterhenry::currents`), which take any port-current vector, and
 `fasterhenry_cli::run_with_currents_excitation`, the entry point behind the
-flag.
+flag; `fasterhenry_cli::currents_frequency_summary` and
+`fasterhenry_cli::currents_block` build the JSON block around such solves,
+and the Workbench's export calls the same two functions.
 
 **`--excitation <PHASORS>`** is one peak phasor per port, in **port order**
 (the order of the rows of the impedance matrix: the `.external` lines in
