@@ -20,6 +20,15 @@ enforces this over every published document.
 
 ### Added
 
+- `fasterhenry_cli::currents_frequency_summary` and
+  `fasterhenry_cli::currents_block` build the `currents` JSON block (issue
+  #505): the first is one solved frequency's summary (frequency, power
+  balance, per-conductor peak `|J|`, per-segment sums), the second wraps
+  such summaries, for an excitation, in the block's `excitation` /
+  `power_convention` / `by_frequency` shape. They are the block's one
+  construction: `run_with_currents_excitation` returns what they build,
+  and the Workbench's CLI JSON export calls the same two functions instead
+  of a copy of its own. The JSON of either is unchanged.
 - `--excitation <PHASORS>` gives `--currents` any multi-port current
   excitation (issue #500): one peak phasor per port, in amperes and in port
   order, each a real literal (`1`, `-1`, `2.5e-3`), rectangular `0+1j` /

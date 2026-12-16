@@ -299,9 +299,9 @@ pub fn run_with_currents(
 /// [`run_reporting_with`] that also computes the filament currents at every
 /// frequency for the port-current excitation `excitation`, and streams them
 /// to `csv` as [`run_with_currents`] does. Returns the sweep, the truncation
-/// warnings and the `currents` JSON block, whose `excitation` is the
-/// phasor applied, as `[re, im]` pairs in port order. Columns, units and
-/// conventions: `docs/output-formats.md`.
+/// warnings and the `currents` JSON block ([`currents_block`]), whose
+/// `excitation` is the phasor applied, as `[re, im]` pairs in port order.
+/// Columns, units and conventions: `docs/output-formats.md`.
 ///
 /// `excitation` is one peak phasor per port, in amperes and in port order —
 /// the CLI's `--excitation`. `None` is [`fasterhenry::unit_excitation`]: 1 A
@@ -351,20 +351,48 @@ pub fn run_with_currents_excitation(
             )
             .map_err(io)?;
         }
-        blocks.push(serde_json::json!({
-            "frequency_hz": frequency,
-            "power_balance": solution.power_balance,
-            "conductors": solution.conductors,
-            "segments": solution.segments,
-        }));
+        blocks.push(currents_frequency_summary(&solution));
     }
     csv.flush().map_err(io)?;
-    let block = serde_json::json!({
+    let block = currents_block(&excitation, blocks);
+    Ok((result, warnings, block))
+}
+
+/// One frequency's entry of the `by_frequency` array of the `currents`
+/// JSON block: the frequency, the power balance, the per-conductor peak
+/// `|J|` and the per-segment sums of one solved [`CurrentSolution`], in
+/// place of its per-filament table. Keys, units and conventions:
+/// `docs/output-formats.md`.
+///
+/// The solution is borrowed, not consumed, so a caller can still move its
+/// conductor data into an output of its own; the Workbench's visualization
+/// frame does.
+pub fn currents_frequency_summary(solution: &CurrentSolution) -> serde_json::Value {
+    serde_json::json!({
+        "frequency_hz": solution.frequency_hz,
+        "power_balance": solution.power_balance,
+        "conductors": solution.conductors,
+        "segments": solution.segments,
+    })
+}
+
+/// The `currents` JSON block of [`run_with_currents_excitation`]:
+/// `excitation`, the phasor applied as one `[re, im]` pair per port in port
+/// order; `power_convention`; and `by_frequency`, the
+/// [`currents_frequency_summary`] of every solved frequency, in sweep
+/// order. Keys, units and conventions: `docs/output-formats.md`.
+///
+/// The CLI and the Workbench's export both take the block from here, so
+/// they cannot drift apart.
+pub fn currents_block(
+    excitation: &[Complex<f64>],
+    by_frequency: Vec<serde_json::Value>,
+) -> serde_json::Value {
+    serde_json::json!({
         "excitation": excitation.iter().map(|p| [p.re, p.im]).collect::<Vec<_>>(),
         "power_convention": "time-average, peak phasors: P = 0.5*|I|^2*R",
-        "by_frequency": blocks,
-    });
-    Ok((result, warnings, block))
+        "by_frequency": by_frequency,
+    })
 }
 
 /// Checks an explicit port-current excitation against a problem's `ports`:
