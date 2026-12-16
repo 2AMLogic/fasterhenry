@@ -11,6 +11,11 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Entries
 
+### 2026-12-15
+
+- **PR #501**: feat(cli): add --excitation for multi-port current phasors with --currents
+- **Issue #500** (closed): cli: Support custom multi-port current excitation phasors for --currents
+
 ### 2026-12-13
 
 - **PR #497**: chore(loom): resync installed Loom to v0.20.125
