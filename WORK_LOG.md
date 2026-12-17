@@ -11,6 +11,14 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Entries
 
+### 2026-12-16
+
+- **PR #506**: refactor: share one currents JSON formatter between CLI and workbench
+- **Issue #505** (closed): Share the currents JSON formatter between the CLI and workbench
+- **PR #504**: Bump Repo Skills 0.27.8 -> 0.29.20
+- **PR #503**: chore(loom): resync installed Loom to v0.20.144
+- **PR #499**: chore(loom): resync installed Loom to v0.20.136
+
 ### 2026-12-15
 
 - **PR #501**: feat(cli): add --excitation for multi-port current phasors with --currents
