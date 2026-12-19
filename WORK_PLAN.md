@@ -16,7 +16,13 @@ it is waiting on, see the "Blocked and waiting" table in
 direction behind this queue, and it is where operator-owned items are explained.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-17T19:12:49Z (snapshot; compare against live labels)_
+_Generated: 2026-12-19T20:28:53Z (snapshot; compare against live labels)_
+## Operator Attention: Merge-Risk-Hold Pileup
+
+Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
+
+_None._
+
 ## Very Important
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
