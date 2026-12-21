@@ -1173,3 +1173,405 @@ fn every_discretization_variant_is_constructible_downstream() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// The modal reduction of a multi-frequency sweep, and connected blocks (#509)
+// ---------------------------------------------------------------------------
+
+// The serpentine of the bench suite: an orthogonal (Manhattan) fixture whose
+// x-directed and y-directed loops do not couple.
+#[allow(dead_code)]
+#[path = "../benches/support.rs"]
+mod support;
+use support::serpentine;
+
+/// Relative Frobenius error accepted between the modal and the direct path.
+const MODAL_TOLERANCE: f64 = 1e-11;
+
+/// DC, DC-adjacent, through 1 THz: where the two paths are compared.
+const MODAL_FREQUENCIES: [f64; 6] = [0.0, 1e-3, 1e3, 1e6, 1e9, 1e12];
+
+/// A copper bar with a bundled cross-section, one port across it.
+fn bundled_bar(discretization: Discretization) -> (Geometry, Vec<Port>, Discretization) {
+    (
+        geometry(
+            &[[0.0, 0.0, 0.0], [10e-3, 0.0, 0.0]],
+            &[(0, 1, 1e-3, 35e-6)],
+        ),
+        vec![port(0, 1)],
+        discretization,
+    )
+}
+
+/// A driven trace beside a floating, finely cut closed ring: eddy currents
+/// in a conductor no port touches (the fixture of
+/// `floating_conductors_only_act_through_induced_currents`).
+fn trace_and_ring() -> (Geometry, Vec<Port>, Discretization) {
+    let geometry = geometry(
+        &[
+            [0.0, 0.0, 0.0],
+            [5e-3, 0.0, 0.0],
+            [0.0, 0.4e-3, 0.0],
+            [5e-3, 0.4e-3, 0.0],
+            [5e-3, 2e-3, 0.0],
+            [0.0, 2e-3, 0.0],
+        ],
+        &[
+            (0, 1, 0.2e-3, 0.1e-3),
+            (2, 3, 0.2e-3, 0.1e-3),
+            (3, 4, 0.2e-3, 0.1e-3),
+            (4, 5, 0.2e-3, 0.1e-3),
+            (5, 2, 0.2e-3, 0.1e-3),
+        ],
+    );
+    (geometry, vec![port(0, 1)], Discretization::uniform(3, 2))
+}
+
+/// Two bundled bars at a right angle, sharing a node and nothing else: an
+/// `L` with no closed conductor loop.
+fn bent_bars() -> (Geometry, Vec<Port>, Discretization) {
+    (
+        geometry(
+            &[[0.0, 0.0, 0.0], [2e-3, 0.0, 0.0], [2e-3, 2e-3, 0.0]],
+            &[(0, 1, 0.1e-3, 0.1e-3), (1, 2, 0.1e-3, 0.1e-3)],
+        ),
+        vec![port(0, 2)],
+        Discretization::uniform(3, 3),
+    )
+}
+
+/// The five fixture types of the acceptance criteria, by name.
+fn modal_fixtures() -> Vec<(String, Geometry, Vec<Port>, Discretization)> {
+    let (geometry, ports, discretization) = coupled_structure();
+    let (serpentine_geometry, serpentine_port) = serpentine(12);
+    vec![
+        (
+            "single-port bar",
+            bundled_bar(Discretization::uniform(5, 3)),
+        ),
+        (
+            "multi-port coupled structure",
+            (geometry, ports, discretization),
+        ),
+        ("graded bar", bundled_bar(Discretization::graded(6, 4, 2.0))),
+        (
+            "skin-depth-graded bar",
+            bundled_bar(Discretization::skin_depth(1e9, 0.5, 2.0)),
+        ),
+        ("floating eddy ring", trace_and_ring()),
+        (
+            "serpentine",
+            (
+                serpentine_geometry,
+                vec![serpentine_port],
+                Discretization::uniform(2, 2),
+            ),
+        ),
+    ]
+    .into_iter()
+    .map(|(what, fixture)| (what.to_owned(), fixture.0, fixture.1, fixture.2))
+    .collect()
+}
+
+#[test]
+fn modal_reduction_matches_the_direct_path_at_every_frequency() {
+    for (what, geometry, ports, discretization) in modal_fixtures() {
+        let system = MeshSystem::assemble(&geometry, &ports, &discretization).unwrap();
+        assert!(system.counts().internal_meshes > 0, "{what}");
+        let reduced = system.reduce().expect(what.as_str());
+        let mut worst = 0.0f64;
+        for frequency in MODAL_FREQUENCIES {
+            let direct = system.impedance(frequency).unwrap();
+            let modal = reduced.impedance(frequency).unwrap();
+            if frequency == 0.0 {
+                // Zero frequency takes the real path through either handle.
+                assert_eq!(modal, direct, "{what} at DC");
+                assert!(modal.iter().all(|z| z.im == 0.0), "{what} at DC");
+                continue;
+            }
+            let difference = max_relative_difference(&modal, &direct);
+            worst = worst.max(difference);
+            assert!(
+                difference <= MODAL_TOLERANCE,
+                "{what} at {frequency:e} Hz: {difference:e}"
+            );
+            // Reciprocal, and passive: Re Z positive definite.
+            let asymmetry = (&modal - modal.transpose()).norm() / modal.norm();
+            assert!(
+                asymmetry < 1e-12,
+                "{what} at {frequency:e} Hz: {asymmetry:e}"
+            );
+            let re = DMatrix::from_fn(modal.nrows(), modal.ncols(), |i, j| modal[(i, j)].re);
+            let symmetric = (&re + re.transpose()) * 0.5;
+            let eigenvalues = symmetric.symmetric_eigenvalues();
+            assert!(
+                eigenvalues.min() > 0.0,
+                "{what} at {frequency:e} Hz: {eigenvalues}"
+            );
+        }
+        println!(
+            "{what}: {} internal loops, {} blocks, worst relative error {worst:e}",
+            system.counts().internal_meshes,
+            system.internal_loop_components()
+        );
+    }
+}
+
+#[test]
+fn modal_currents_beside_a_floating_ring_match_direct() {
+    let (geometry, ports, discretization) = trace_and_ring();
+    let system = MeshSystem::assemble(&geometry, &ports, &discretization).unwrap();
+    common::modal_currents::assert_modal_currents_match(
+        "floating ring",
+        &system,
+        ports.len(),
+        &MODAL_FREQUENCIES,
+    );
+}
+
+#[test]
+fn dense_graded_bar_sweep_matches_direct_between_decades() {
+    let (geometry, ports, discretization) = bundled_bar(Discretization::skin_depth(1e9, 0.5, 2.0));
+    let system = MeshSystem::assemble(&geometry, &ports, &discretization).unwrap();
+    let frequencies: Vec<_> = (0..=300)
+        .map(|k| 10f64.powf(-3.0 + f64::from(k) / 20.0))
+        .collect();
+    let automatic = system.sweep(&frequencies).unwrap();
+    let direct = system.sweep_direct(&frequencies).unwrap();
+    let (frequency, worst) = frequencies
+        .iter()
+        .zip(automatic.impedance_ohm.iter().zip(&direct.impedance_ohm))
+        .map(|(&f, (a, b))| (f, max_relative_difference(a, b)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    println!("graded bar, 301 points: worst {worst:e} at {frequency:e} Hz");
+    assert!(worst <= MODAL_TOLERANCE, "{frequency:e} Hz: {worst:e}");
+}
+
+#[test]
+fn modal_sweep_equals_its_pointwise_evaluation_and_keeps_the_list() {
+    let (geometry, ports, discretization) = coupled_structure();
+    let system = MeshSystem::assemble(&geometry, &ports, &discretization).unwrap();
+    let reduced = system.reduce().unwrap();
+    let frequencies = [1e12, 1e-3, 0.0, 42.0, 1e9, 1e12, 0.0];
+    let result = reduced.sweep(&frequencies).unwrap();
+    assert_eq!(result.frequencies_hz, frequencies);
+    assert_eq!(result.ports, ports);
+    for (z, &f) in result.impedance_ohm.iter().zip(&frequencies) {
+        assert_eq!(z, &reduced.impedance(f).unwrap());
+    }
+    // Duplicate points are bit for bit equal, and DC exactly real.
+    assert_eq!(result.impedance_ohm[0], result.impedance_ohm[5]);
+    assert_eq!(result.impedance_ohm[2], result.impedance_ohm[6]);
+    assert_eq!(result.impedance_ohm[2][(1, 2)].im, 0.0);
+    let empty = reduced.sweep(&[]).unwrap();
+    assert!(empty.impedance_ohm.is_empty());
+    assert!(matches!(
+        reduced.sweep(&[1e9, 0.0, -1.0]),
+        Err(SolveError::InvalidFrequency {
+            index: 2,
+            value: -1.0
+        })
+    ));
+    assert!(matches!(
+        system.sweep(&[
+            1e9,
+            0.0,
+            f64::NAN,
+            1e9,
+            1e9,
+            1e9,
+            1e9,
+            1e9,
+            1e9,
+            1e9,
+            1e9,
+            1e9,
+            1e9,
+            1e9,
+            1e9,
+            1e9,
+            1e9,
+            1e9
+        ]),
+        Err(SolveError::InvalidFrequency { index: 2, .. })
+    ));
+}
+
+/// Above the crossover the automatic sweep *is* the modal sweep (bit for
+/// bit: the same reduction, the same evaluation), below it the direct one;
+/// the direct sweep is the pointwise direct solve whatever the list.
+#[test]
+fn the_automatic_sweep_switches_paths_at_the_crossover() {
+    use fasterhenry::MODAL_CROSSOVER_FREQUENCIES;
+    const _: () = assert!(MODAL_CROSSOVER_FREQUENCIES >= 2);
+    let (geometry, ports, discretization) = coupled_structure();
+    let system = MeshSystem::assemble(&geometry, &ports, &discretization).unwrap();
+
+    let long = vec![1e9; MODAL_CROSSOVER_FREQUENCIES];
+    let mut mixed = vec![1e6; MODAL_CROSSOVER_FREQUENCIES - 1];
+    mixed.push(1e9);
+    for list in [&long, &mixed] {
+        assert!(system.reduce_for(list).is_some());
+        let automatic = system.sweep(list).unwrap().without_timing();
+        assert_eq!(
+            automatic,
+            system
+                .reduce()
+                .unwrap()
+                .sweep(list)
+                .unwrap()
+                .without_timing(),
+            "the automatic sweep did not take the modal path"
+        );
+    }
+
+    let mut short = vec![1e9; MODAL_CROSSOVER_FREQUENCIES - 1];
+    short.push(0.0);
+    short.insert(0, 0.0);
+    assert!(
+        system.reduce_for(&short).is_none(),
+        "zero frequencies do not count"
+    );
+    let below = system.sweep(&short).unwrap();
+    assert_eq!(below.frequencies_hz, short);
+    for (z, &f) in below.impedance_ohm.iter().zip(&short) {
+        assert_eq!(
+            z,
+            &system.impedance(f).unwrap(),
+            "the sweep left the direct path"
+        );
+    }
+    assert!(system
+        .reduce_for(&[0.0; 4 * MODAL_CROSSOVER_FREQUENCIES])
+        .is_none());
+    assert!(system.reduce_for(&[]).is_none());
+
+    // The direct sweep is the reference at any length, and differs from the
+    // modal one in the last bits only.
+    let direct = system.sweep_direct(&long).unwrap().without_timing();
+    for (z, &f) in direct.impedance_ohm.iter().zip(&long) {
+        assert_eq!(z, &system.impedance(f).unwrap());
+    }
+    let modal = system.reduce().unwrap().sweep(&long).unwrap();
+    for (a, b) in modal.impedance_ohm.iter().zip(&direct.impedance_ohm) {
+        assert!(max_relative_difference(a, b) <= MODAL_TOLERANCE);
+    }
+}
+
+#[test]
+fn a_system_without_internal_loops_reduces_to_nothing() {
+    let geometry = geometry(
+        &[[0.0, 0.0, 0.0], [10e-3, 0.0, 0.0]],
+        &[(0, 1, 1e-3, 35e-6)],
+    );
+    let ports = vec![port(0, 1)];
+    let system = MeshSystem::assemble(&geometry, &ports, &Discretization::uniform(1, 1)).unwrap();
+    assert_eq!(system.counts().internal_meshes, 0);
+    assert_eq!(system.internal_loop_components(), 0);
+    let reduced = system.reduce().unwrap();
+    let frequencies = [0.0, 1e6, 1e9];
+    let result = reduced.sweep(&frequencies).unwrap();
+    for (z, &f) in result.impedance_ohm.iter().zip(&frequencies) {
+        assert_eq!(z, &system.impedance(f).unwrap());
+    }
+    assert!(system.reduce_for(&frequencies.repeat(10)).is_none());
+    assert!(matches!(
+        reduced.impedance(f64::MAX),
+        Err(SolveError::Singular { .. })
+    ));
+}
+
+#[test]
+fn orthogonal_loops_form_blocks_and_coupled_loops_do_not() {
+    // The serpentine's bars and jogs are perpendicular: two blocks.
+    let (geometry, serpentine_port) = serpentine(20);
+    let ports = vec![serpentine_port];
+    let system = MeshSystem::assemble(&geometry, &ports, &Discretization::uniform(2, 2)).unwrap();
+    assert_eq!(system.counts().internal_meshes, 20 * 2 * 3);
+    assert_eq!(system.internal_loop_components(), 2);
+
+    // The bent bars share a node only: still two blocks.
+    let (geometry, ports, discretization) = bent_bars();
+    let bent = MeshSystem::assemble(&geometry, &ports, &discretization).unwrap();
+    assert_eq!(bent.internal_loop_components(), 2);
+
+    // A conductor loop runs through bars in both directions and couples
+    // every loop to every other; and a floating ring is magnetically coupled
+    // to the driven trace's bundle loops.
+    let (geometry, ports, discretization) = coupled_structure();
+    let coupled = MeshSystem::assemble(&geometry, &ports, &discretization).unwrap();
+    assert_eq!(coupled.internal_loop_components(), 1);
+    let (geometry, ports, discretization) = trace_and_ring();
+    let ring = MeshSystem::assemble(&geometry, &ports, &discretization).unwrap();
+    assert_eq!(ring.internal_loop_components(), 1);
+}
+
+/// Blockwise against the monolithic textbook solve: the two-block serpentine
+/// through the blockwise direct path and through the blockwise modal
+/// reduction, both against the full mesh equations solved in one piece.
+#[test]
+fn blockwise_solves_match_the_monolithic_textbook_solve() {
+    let (geometry, serpentine_port) = serpentine(20);
+    let ports = vec![serpentine_port];
+    let system = MeshSystem::assemble(&geometry, &ports, &Discretization::uniform(2, 2)).unwrap();
+    assert_eq!(system.internal_loop_components(), 2);
+    let reduced = system.reduce().unwrap();
+    for frequency in [1e3, 1e6, 1e9, 1e12] {
+        let reference = textbook_impedance(&system, frequency);
+        let direct = system.impedance(frequency).unwrap();
+        let modal = reduced.impedance(frequency).unwrap();
+        let (a, b) = (
+            max_relative_difference(&direct, &reference),
+            max_relative_difference(&modal, &reference),
+        );
+        println!("{frequency:e} Hz: blockwise direct {a:e}, blockwise modal {b:e} vs monolithic");
+        assert!(a <= MODAL_TOLERANCE, "{a:e} at {frequency:e} Hz");
+        assert!(b <= MODAL_TOLERANCE, "{b:e} at {frequency:e} Hz");
+    }
+}
+
+/// The reduction and its evaluation are the same computation whatever the
+/// thread pool they run on: blocks, columns and frequencies are split across
+/// threads but every sum keeps its order.
+#[test]
+fn modal_sweep_does_not_depend_on_the_thread_count() {
+    use fasterhenry::MODAL_CROSSOVER_FREQUENCIES;
+    let (geometry, serpentine_port) = serpentine(20);
+    let ports = vec![serpentine_port];
+    let discretization = Discretization::uniform(2, 2);
+    let mut frequencies = [1e-3, 1e6, 1e9, 1e12].repeat(6);
+    frequencies.push(0.0);
+    assert!(frequencies.len() > MODAL_CROSSOVER_FREQUENCIES);
+
+    let run = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let system = MeshSystem::assemble(&geometry, &ports, &discretization).unwrap();
+            (
+                system.sweep(&frequencies).unwrap().without_timing(),
+                system
+                    .reduce()
+                    .unwrap()
+                    .sweep(&frequencies)
+                    .unwrap()
+                    .without_timing(),
+            )
+        })
+    };
+    let (single_sweep, single_modal) = run(1);
+    for threads in [2, 4] {
+        let (sweep, modal) = run(threads);
+        assert_eq!(
+            sweep, single_sweep,
+            "the sweep differs between 1 and {threads} threads"
+        );
+        assert_eq!(
+            modal, single_modal,
+            "the modal sweep differs between 1 and {threads} threads"
+        );
+    }
+}

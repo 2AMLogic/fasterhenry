@@ -276,3 +276,47 @@ fn bad_inputs_are_rejected() {
     rejects_bad_inputs(|frequency, excitation| dense.currents(frequency, excitation));
     rejects_bad_inputs(|frequency, excitation| iter.currents(frequency, excitation));
 }
+
+// ---------------------------------------------------------------------------
+// Currents through the modal reduction (#509)
+// ---------------------------------------------------------------------------
+
+/// The coupled three-port structure of `tests/solve.rs`.
+#[allow(dead_code)]
+mod common;
+
+use common::modal_currents::assert_modal_currents_match;
+
+#[test]
+fn modal_currents_match_the_direct_path() {
+    let frequencies = [0.0, 1e-3, 1e5, 1e6, 1e8, 1e9, 1e12];
+    {
+        let (g, ports) = bar(10e-3, 1e-3, 35e-6);
+        let sys = MeshSystem::assemble(&g, &ports, &Discretization::uniform(5, 3)).unwrap();
+        assert_modal_currents_match("bar", &sys, 1, &frequencies);
+        let graded =
+            MeshSystem::assemble(&g, &ports, &Discretization::skin_depth(1e9, 0.5, 2.0)).unwrap();
+        assert_modal_currents_match("skin-depth-graded bar", &graded, 1, &frequencies);
+    }
+    {
+        let (g, ports) = ring();
+        let sys = MeshSystem::assemble(&g, &ports, &Discretization::uniform(3, 2)).unwrap();
+        assert_modal_currents_match("ring", &sys, 1, &frequencies);
+    }
+    {
+        // Three ports on coupled conductors: a nontrivial complex multiport
+        // excitation drives every port at once.
+        let (g, ports, d) = common::coupled_structure();
+        let sys = MeshSystem::assemble(&g, &ports, &d).unwrap();
+        assert_modal_currents_match("coupled structure", &sys, ports.len(), &frequencies);
+    }
+}
+
+#[test]
+fn modal_currents_reject_bad_inputs_like_the_direct_path() {
+    let (g, ports) = bar(1e-3, 1e-4, 1e-4);
+    let d = Discretization::uniform(2, 2);
+    let system = MeshSystem::assemble(&g, &ports, &d).unwrap();
+    let reduced = system.reduce().unwrap();
+    rejects_bad_inputs(|frequency, excitation| reduced.currents(frequency, excitation));
+}

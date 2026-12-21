@@ -83,7 +83,8 @@ use crate::pfft::{PfftOperator, PfftParams, PfftStats};
 use crate::result::{Counts, SweepResult};
 use crate::solve::{
     check_frequency, complex_diagonal, complex_impedance, discretize_geometry, filament_resistance,
-    solve_currents, sweep_impedances, CurrentsContext, Discretization, SolveError,
+    solve_currents, CurrentsContext, Discretization, FrequencySweep, SolveError,
+    SWEEP_MEMORY_BUDGET_BYTES,
 };
 
 type C64 = Complex<f64>;
@@ -379,11 +380,11 @@ impl IterativeSystem {
         let bytes_per_solve = (self.gmres.restart + 4) * self.counts.internal_meshes * 16
             + 8 * self.counts.filaments * 8
             + 4 * fft_points * 16;
-        sweep_impedances(
-            frequencies,
+        let concurrent = (SWEEP_MEMORY_BUDGET_BYTES / bytes_per_solve.max(1)).max(1);
+        FrequencySweep::new(frequencies)?.evaluate(
             &self.ports,
             self.counts,
-            bytes_per_solve,
+            concurrent,
             self.operator_seconds,
             self.assembly_seconds,
             |frequency| self.impedance(frequency),

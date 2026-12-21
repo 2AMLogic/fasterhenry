@@ -58,12 +58,59 @@
 //! result is the resistive network's, with an imaginary part of exactly zero
 //! and no division by `ω` anywhere.
 //!
+//! # Connected blocks
+//!
+//! The internal loops are partitioned once, at assembly, into the connected
+//! components of the graph in which two loops are adjacent when they share
+//! neither a zero resistance nor a zero inductance entry — the blocks of the
+//! internal system after a permutation. Orthogonal segments do not couple
+//! (`crate::inductance`), so a planar Manhattan geometry splits into its
+//! `x`-directed and `y`-directed loops, and a [`Coupling`] truncation can
+//! split further. Each block is factored on its own, `O(Σ m_b³)` instead of
+//! `O((Σ m_b)³)`, with the same answer up to rounding; the number of blocks
+//! is [`MeshSystem::internal_loop_components`]. The split is exact: an entry
+//! is a coupling only if it is nonzero, never if it is merely small.
+//!
+//! # Multi-frequency sweeps: the modal reduction
+//!
+//! Both matrices of a block being real and fixed, a sweep of `N_f`
+//! frequencies repeats the same `O(m³)` work on `Z_ee(ω)` `N_f` times where
+//! one real, frequency-independent decomposition suffices
+//! ([`MeshSystem::reduce`]): the symmetric-definite reduction of the pencil
+//! `(R_ee, L_ee)` (Golub & Van Loan, 4th ed., §8.7), `R_ee = C Cᵀ` and
+//! `C⁻¹ L_ee C⁻ᵀ = Q Λ Qᵀ`, after which
+//!
+//! ```text
+//! Z(ω) = Z_pp(ω) − Σᵢ (uᵢ + jω wᵢ)ᵀ (uᵢ + jω wᵢ) / (1 + jω λᵢ),
+//! ```
+//!
+//! with `uᵢ`, `wᵢ` the rows of `Qᵀ C⁻¹ R_ep` and `Qᵀ C⁻¹ L_ep`: `O(m · p²)`
+//! per frequency, and `O(m² · p)` for the internal loop currents
+//! (`--currents`) through the retained back-transform. [`MeshSystem::sweep`]
+//! prepares the reduction when the list holds at least
+//! [`MODAL_CROSSOVER_FREQUENCIES`] nonzero frequencies — below it `N_f`
+//! factorizations are cheaper than the eigensolve — and keeps the direct
+//! path below that, at zero frequency, and whenever the reduction is
+//! rejected or evaluates to a non-finite value. A block is rejected when its
+//! `R_ee` does not factorize as `C Cᵀ`, when the bounded eigensolve runs
+//! out of iterations, when an eigenvalue of the pencil is negative beyond
+//! the rounding scale of the computation (a rounding-level negative one is
+//! clamped to zero), or when any value along the way is not finite — the
+//! conditions under which the reduction's stability argument does not
+//! hold; the direct path is then the answer, not an error. The two paths
+//! agree to rounding on the crate's fixtures (`fasterhenry/tests/solve.rs`);
+//! cancellation in the port impedance or input power also triggers direct
+//! evaluation at the affected frequency. Preparation reserves space for
+//! retained matrices, temporary work arrays and direct fallback. Selection
+//! and results are independent of the thread count.
+//!
 //! # Units and conventions
 //!
 //! SI: geometry in metres, conductivity in S/m, frequencies in **hertz**
 //! (`ω = 2πf`), impedances in ohms. Port orientation is documented in
 //! [`crate::mesh`]; `Z` is symmetric (reciprocity) up to rounding.
 
+use std::f64::consts::TAU;
 use std::time::Instant;
 
 use nalgebra::{ComplexField, DMatrix};
@@ -86,9 +133,37 @@ use crate::mesh::{MeshError, MeshMatrix, Port};
 use crate::pfft::PfftError;
 use crate::result::{Counts, Provenance, SweepResult, Timing};
 
+mod modal;
+use modal::{reduce_block, BlockReduction, ReductionBudget};
+
 /// Working memory the frequency sweep may spend on concurrent factorizations
 /// before it reduces the number of frequencies solved at once.
 pub(crate) const SWEEP_MEMORY_BUDGET_BYTES: usize = 2 << 30;
+
+/// Number of nonzero frequencies from which a dense sweep
+/// ([`MeshSystem::sweep`]) prepares the modal reduction
+/// ([`MeshSystem::reduce`]) instead of factorizing `Z_ee` afresh at every
+/// frequency.
+///
+/// The reduction costs one real Cholesky factorization, two real
+/// triangular solves and one real symmetric eigensolve per connected block,
+/// the eigensolve dominating: the same `O(m³)` as one factorization with a
+/// larger constant and, unlike the direct path's LU, none of the thread
+/// pool. It pays once a sweep has enough frequencies to amortize it.
+/// Measured by `fasterhenry/benches/solve.rs` as the intersection of the
+/// direct and the modal sweep times over 500–2 500 internal loops of the
+/// serpentine (two blocks): the reduction costs 5–9 single LUs on the
+/// measuring host's 16 threads and the paths cross at `N_f ≈ 10` at every
+/// size; the table, host and thread count are in `docs/benchmarks.md`.
+///
+/// The threshold is that 10 rounded up, to leave margin for hosts with more
+/// threads than the measuring one — the direct LU gets faster with the
+/// pool, the reduction does not, so the crossover rises with the thread
+/// count, roughly doubling on 32 — while a host with fewer threads crosses
+/// lower and gains more. It is a constant on purpose: the thread count is
+/// not an input to the choice, so a sweep's result does not depend on it
+/// (the two paths round differently).
+pub const MODAL_CROSSOVER_FREQUENCIES: usize = 16;
 
 /// Largest filament count at which [`SolverChoice::Auto`] keeps the dense
 /// path ([`MeshSystem`]); above it the matrix-free
@@ -598,6 +673,11 @@ pub struct MeshSystem {
     l_ee: DMatrix<f64>,
     l_ep: DMatrix<f64>,
     l_pp: DMatrix<f64>,
+    /// The connected components of the internal loops under the coupling
+    /// graph of the `ee` blocks: for each, its internal loop indices in
+    /// increasing order, the components in increasing order of their first
+    /// loop. Blocks are factored independently.
+    components: Vec<Vec<usize>>,
     layout: Layout,
     counts: Counts,
     truncation_warnings: Vec<TruncationWarning>,
@@ -681,6 +761,7 @@ impl MeshSystem {
         let (r_ee, r_ep, r_pp) = congruence(&mesh, branches, |branch, sign, row| {
             row[branch] += sign * resistances[branch];
         });
+        let components = connected_components(&r_ee, &l_ee);
 
         let (internal, port_count) = (mesh.internal_count(), mesh.port_count());
         let counts = Counts {
@@ -701,6 +782,7 @@ impl MeshSystem {
             l_ee,
             l_ep,
             l_pp,
+            components,
             layout,
             mesh,
             counts,
@@ -739,9 +821,20 @@ impl MeshSystem {
         &self.truncation_warnings
     }
 
+    /// Number of connected blocks the internal loops form under their
+    /// coupling (see the [module documentation](self)): each is factored on
+    /// its own. Zero when there are no internal loops.
+    pub fn internal_loop_components(&self) -> usize {
+        self.components.len()
+    }
+
     /// The port impedance matrix `Z(ω)`, in ohms, at `frequency` hertz
     /// (`ω = 2πf`): entry `(i, j)` is the voltage across port `i` per unit
     /// current into port `j` with every other port open.
+    ///
+    /// The direct path: `Z_ee(ω)` is factorized by LU, block by block. It is
+    /// the reference the modal path ([`reduce`](Self::reduce)) is checked
+    /// against, and what that path falls back on.
     ///
     /// # Errors
     ///
@@ -750,20 +843,34 @@ impl MeshSystem {
     /// factorization breaks down.
     pub fn impedance(&self, frequency: f64) -> Result<DMatrix<Complex<f64>>, SolveError> {
         check_frequency(0, frequency)?;
+        self.impedance_direct(frequency)
+    }
+
+    /// [`impedance`](Self::impedance) without the frequency check, for
+    /// callers that have validated it.
+    fn impedance_direct(&self, frequency: f64) -> Result<DMatrix<Complex<f64>>, SolveError> {
         let singular = SolveError::Singular { frequency };
-        let z = if frequency == 0.0 {
-            schur_complement(self.r_ee.clone(), &self.r_ep, self.r_pp.clone())
-                .ok_or(singular.clone())?
-                .map(|re| Complex::new(re, 0.0))
+        let z = if self.counts.internal_meshes == 0 {
+            if frequency == 0.0 {
+                self.r_pp.clone().map(|re| Complex::new(re, 0.0))
+            } else {
+                complex_impedance(&self.r_pp, &self.l_pp, TAU * frequency)
+            }
+        } else if frequency == 0.0 {
+            let solved = self
+                .solve_blocks(|indices| square_block(&self.r_ee, indices), &self.r_ep)
+                .ok_or(singular.clone())?;
+            (self.r_pp.clone() - self.r_ep.transpose() * solved).map(|re| Complex::new(re, 0.0))
         } else {
-            let omega = std::f64::consts::TAU * frequency;
-            let complex = |r, l| complex_impedance(r, l, omega);
-            schur_complement(
-                complex(&self.r_ee, &self.l_ee),
-                &complex(&self.r_ep, &self.l_ep),
-                complex(&self.r_pp, &self.l_pp),
-            )
-            .ok_or(singular.clone())?
+            let omega = TAU * frequency;
+            let ep = complex_impedance(&self.r_ep, &self.l_ep, omega);
+            let solved = self
+                .solve_blocks(
+                    |indices| complex_block(&self.r_ee, &self.l_ee, indices, omega),
+                    &ep,
+                )
+                .ok_or(singular.clone())?;
+            complex_impedance(&self.r_pp, &self.l_pp, omega) - ep.transpose() * solved
         };
         if z.iter()
             .all(|entry| entry.re.is_finite() && entry.im.is_finite())
@@ -793,26 +900,22 @@ impl MeshSystem {
         excitation: &[Complex<f64>],
     ) -> Result<CurrentSolution, SolveError> {
         solve_currents(
-            &CurrentsContext {
-                layout: &self.layout,
-                filaments: &self.filaments,
-                resistances: &self.resistances,
-                mesh: &self.mesh,
-                r_ep: &self.r_ep,
-                l_ep: &self.l_ep,
-                r_pp: &self.r_pp,
-                l_pp: &self.l_pp,
-            },
+            &self.currents_context(),
             frequency,
             excitation,
             |omega, rhs| {
-                let ee = complex_impedance(&self.r_ee, &self.l_ee, omega);
-                lu_solve(ee, rhs).ok_or(SolveError::Singular { frequency })
+                self.solve_internal(omega, rhs)
+                    .ok_or(SolveError::Singular { frequency })
             },
         )
     }
 
     /// `Z(ω)` at every one of `frequencies` (hertz), with provenance.
+    ///
+    /// At [`MODAL_CROSSOVER_FREQUENCIES`] nonzero frequencies the sweep starts
+    /// attempting modal reduction. Preparation counts toward `solve_s`. Short
+    /// sweeps, DC, rejected preparations and frequencies with excessive
+    /// cancellation or non-finite results use [`Self::impedance`]'s direct LU.
     ///
     /// Frequencies are solved concurrently on the `rayon` thread pool, as many
     /// at a time as fit a fixed memory budget; every frequency is an
@@ -824,19 +927,447 @@ impl MeshSystem {
     /// As [`impedance`](Self::impedance); the first failing frequency in list
     /// order is reported.
     pub fn sweep(&self, frequencies: &[f64]) -> Result<SweepResult, SolveError> {
-        let internal = self.counts.internal_meshes;
-        // The matrix being factorized plus its right-hand sides and scratch.
-        let bytes_per_solve = 2 * internal * (internal + self.counts.ports) * 16;
-        sweep_impedances(
-            frequencies,
+        self.sweep_preparing(frequencies, || self.reduce_blocks(false))
+            .map(|(result, _)| result)
+    }
+
+    /// Sweeps the impedances and returns the selected reduction for subsequent
+    /// current solves. Validation, preparation (including a rejected attempt),
+    /// and impedance evaluation all contribute to the sweep's solve time.
+    /// A `None` handle means to call [`Self::currents`] directly.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::sweep`].
+    pub fn sweep_for_currents(
+        &self,
+        frequencies: &[f64],
+    ) -> Result<(SweepResult, Option<ModalReduction<'_>>), SolveError> {
+        self.sweep_preparing(frequencies, || self.reduce())
+    }
+
+    fn sweep_preparing<'a>(
+        &'a self,
+        frequencies: &[f64],
+        prepare: impl FnOnce() -> Option<ModalReduction<'a>>,
+    ) -> Result<(SweepResult, Option<ModalReduction<'a>>), SolveError> {
+        let sweep = FrequencySweep::new(frequencies)?;
+        let reduction = if selects_modal_reduction(frequencies, self.counts.internal_meshes) {
+            prepare()
+        } else {
+            None
+        };
+        let result = self.evaluate_sweep(sweep, reduction.as_ref())?;
+        Ok((result, reduction))
+    }
+
+    /// [`sweep`](Self::sweep) on the direct path at every frequency, whatever
+    /// their number: the repeated-LU reference the modal sweep is measured
+    /// and checked against.
+    ///
+    /// # Errors
+    ///
+    /// As [`sweep`](Self::sweep).
+    pub fn sweep_direct(&self, frequencies: &[f64]) -> Result<SweepResult, SolveError> {
+        self.evaluate_sweep(FrequencySweep::new(frequencies)?, None)
+    }
+
+    fn evaluate_sweep(
+        &self,
+        sweep: FrequencySweep<'_>,
+        reduction: Option<&ModalReduction<'_>>,
+    ) -> Result<SweepResult, SolveError> {
+        let retained = reduction.map_or(0, |r| r.retained_bytes);
+        let available = SWEEP_MEMORY_BUDGET_BYTES - retained;
+        // Each frequency may need the direct LU, including during a modal sweep.
+        let concurrent = (available / self.direct_work_bytes().max(1)).max(1);
+        let blocks = reduction.map(|r| r.blocks.as_slice());
+        sweep.evaluate(
             &self.ports,
             self.counts,
-            bytes_per_solve,
+            concurrent,
             self.inductance_seconds,
             self.assembly_seconds,
-            |frequency| self.impedance(frequency),
+            |frequency| self.impedance_reduced(blocks, frequency),
         )
     }
+
+    fn direct_work_bytes(&self) -> usize {
+        // Complex factorization, right-hand sides, port matrices and scratch.
+        let order = self
+            .counts
+            .internal_meshes
+            .saturating_add(self.counts.ports);
+        order.saturating_mul(order).saturating_mul(32)
+    }
+
+    /// The modal reduction of this system: prepared once, it evaluates
+    /// `Z(ω)` and the filament currents at any number of frequencies without
+    /// another factorization at frequencies that pass the accuracy checks.
+    /// Returns `None` if the preparation exceeds the memory budget or fails
+    /// the numerical checks. A system without internal loops reduces
+    /// to nothing and evaluates `Z(ω) = Z_pp(ω)`.
+    ///
+    /// Each block retains two port projections, a DC port matrix, eigenvalues,
+    /// and (for currents) a back-transform. Preparation is limited by the sweep
+    /// memory budget and leaves space for direct fallback. Explicit preparation
+    /// happens here, outside the timing of [`ModalReduction::sweep`].
+    pub fn reduce(&self) -> Option<ModalReduction<'_>> {
+        self.reduce_blocks(true)
+    }
+
+    /// Attempts [`Self::reduce`] for a system with internal loops and at least
+    /// [`MODAL_CROSSOVER_FREQUENCIES`] nonzero frequencies. To include
+    /// preparation in a sweep's reported timing, use [`Self::sweep_for_currents`].
+    pub fn reduce_for(&self, frequencies: &[f64]) -> Option<ModalReduction<'_>> {
+        if selects_modal_reduction(frequencies, self.counts.internal_meshes) {
+            self.reduce()
+        } else {
+            None
+        }
+    }
+
+    fn reduce_blocks(&self, with_back_transform: bool) -> Option<ModalReduction<'_>> {
+        let budget = ReductionBudget::new(
+            self.components.iter().map(Vec::len),
+            self.counts.ports,
+            with_back_transform,
+            self.direct_work_bytes(),
+            SWEEP_MEMORY_BUDGET_BYTES,
+        )?;
+        let mut blocks = Vec::with_capacity(self.components.len());
+        for batch in self.components.chunks(budget.concurrent_blocks) {
+            let prepared: Option<Vec<_>> = batch
+                .par_iter()
+                .map(|indices| {
+                    let reduction = reduce_block(
+                        square_block(&self.r_ee, indices),
+                        &square_block(&self.l_ee, indices),
+                        &row_block(&self.r_ep, indices),
+                        &row_block(&self.l_ep, indices),
+                        with_back_transform,
+                    )
+                    .ok()?;
+                    Some(ReducedBlock { indices, reduction })
+                })
+                .collect();
+            blocks.extend(prepared?);
+        }
+        Some(ModalReduction {
+            system: self,
+            blocks,
+            retained_bytes: budget.retained_bytes,
+        })
+    }
+
+    /// `Z(ω)` through the reduction, on the direct path at zero frequency
+    /// and wherever cancellation or a non-finite value prevents modal evaluation.
+    fn impedance_reduced(
+        &self,
+        blocks: Option<&[ReducedBlock<'_>]>,
+        frequency: f64,
+    ) -> Result<DMatrix<Complex<f64>>, SolveError> {
+        if frequency == 0.0 {
+            return self.impedance_direct(frequency);
+        }
+        match blocks.and_then(|blocks| self.modal_impedance(blocks, frequency)) {
+            Some(z) => Ok(z),
+            None => self.impedance_direct(frequency),
+        }
+    }
+
+    /// `Z_pp(ω) − Σ_b S_b(ω)ᵀ (I + jωΛ_b)⁻¹ S_b(ω)`: `None` if any block's
+    /// contribution is non-finite or driving-point cancellation is too large.
+    fn modal_impedance(
+        &self,
+        blocks: &[ReducedBlock<'_>],
+        frequency: f64,
+    ) -> Option<DMatrix<Complex<f64>>> {
+        let omega = TAU * frequency;
+        let mut z = complex_impedance(&self.r_pp, &self.l_pp, omega);
+        for block in blocks {
+            block.reduction.subtract_schur_complement(omega, &mut z);
+        }
+        // A tiny driving-point impedance can lose significant digits in the
+        // subtraction of the unreduced port term and the internal response.
+        let resolved = (0..self.counts.ports).all(|i| {
+            let port_scale = self.r_pp[(i, i)].hypot(omega * self.l_pp[(i, i)]);
+            resolves_difference(port_scale, z[(i, i)].norm())
+        });
+        (resolved && z.iter().all(|v| v.is_finite())).then_some(z)
+    }
+
+    /// The internal loop currents `Z_ee⁻¹ · Z_ep · x` at `omega` through the
+    /// reduction, for the port-current column `x`; `None` if not finite.
+    fn modal_internal(
+        &self,
+        blocks: &[ReducedBlock<'_>],
+        omega: f64,
+        x: &[Complex<f64>],
+    ) -> Option<DMatrix<Complex<f64>>> {
+        let mut internal = DMatrix::zeros(self.counts.internal_meshes, 1);
+        for block in blocks {
+            let mut scratch = vec![Complex::ZERO; block.indices.len()];
+            if !block.reduction.solve_modal(omega, x, &mut scratch) {
+                return None;
+            }
+            for (&index, value) in block.indices.iter().zip(scratch) {
+                internal[(index, 0)] = value;
+            }
+        }
+        Some(internal)
+    }
+
+    /// `Z_ee⁻¹ · rhs`, one LU factorization per connected block, the blocks
+    /// in parallel; `None` if a block is exactly singular. `block` builds the
+    /// block's `Z_ee` (the real `R_ee` at zero frequency).
+    fn solve_blocks<T>(
+        &self,
+        block: impl Fn(&[usize]) -> DMatrix<T> + Sync,
+        rhs: &DMatrix<T>,
+    ) -> Option<DMatrix<T>>
+    where
+        T: ComplexField + Copy + Send + Sync,
+    {
+        let mut solved = DMatrix::zeros(rhs.nrows(), rhs.ncols());
+        let blocks: Vec<Option<DMatrix<T>>> = self
+            .components
+            .par_iter()
+            .map(|indices| {
+                let b = DMatrix::from_fn(indices.len(), rhs.ncols(), |a, j| rhs[(indices[a], j)]);
+                lu_solve(block(indices), &b)
+            })
+            .collect();
+        for (indices, x) in self.components.iter().zip(blocks) {
+            let x = x?;
+            for (a, &index) in indices.iter().enumerate() {
+                for j in 0..x.ncols() {
+                    solved[(index, j)] = x[(a, j)];
+                }
+            }
+        }
+        Some(solved)
+    }
+
+    /// `Z_ee⁻¹ · rhs` on the direct path at `omega`.
+    fn solve_internal(
+        &self,
+        omega: f64,
+        rhs: &DMatrix<Complex<f64>>,
+    ) -> Option<DMatrix<Complex<f64>>> {
+        self.solve_blocks(
+            |indices| complex_block(&self.r_ee, &self.l_ee, indices, omega),
+            rhs,
+        )
+    }
+
+    fn currents_context(&self) -> CurrentsContext<'_> {
+        CurrentsContext {
+            layout: &self.layout,
+            filaments: &self.filaments,
+            resistances: &self.resistances,
+            mesh: &self.mesh,
+            r_ep: &self.r_ep,
+            l_ep: &self.l_ep,
+            r_pp: &self.r_pp,
+            l_pp: &self.l_pp,
+        }
+    }
+}
+
+/// One connected block of the internal loops with its modal reduction.
+#[derive(Debug)]
+struct ReducedBlock<'a> {
+    /// The block's internal loop indices, in increasing order.
+    indices: &'a [usize],
+    reduction: BlockReduction,
+}
+
+/// A [`MeshSystem`] reduced once for evaluation at many frequencies:
+/// [`MeshSystem::reduce`] builds it, and it borrows the system.
+///
+/// The impedance is [`impedance`](Self::impedance) as
+/// [`MeshSystem::impedance`] computes it, up to rounding, at `O(m · p²)` per
+/// frequency instead of an `O(m³)` factorization; the currents
+/// ([`currents`](Self::currents)) cost `O(m² · p)`. Zero frequency and any
+/// frequency with excessive cancellation or a non-finite result take the
+/// system's direct path.
+#[derive(Debug)]
+pub struct ModalReduction<'a> {
+    system: &'a MeshSystem,
+    blocks: Vec<ReducedBlock<'a>>,
+    retained_bytes: usize,
+}
+
+impl<'a> ModalReduction<'a> {
+    /// The port impedance matrix `Z(ω)`, in ohms, at `frequency` hertz; as
+    /// [`MeshSystem::impedance`], evaluated from the reduction.
+    ///
+    /// # Errors
+    ///
+    /// As [`MeshSystem::impedance`].
+    pub fn impedance(&self, frequency: f64) -> Result<DMatrix<Complex<f64>>, SolveError> {
+        check_frequency(0, frequency)?;
+        self.system.impedance_reduced(Some(&self.blocks), frequency)
+    }
+
+    /// Filament currents for the port-current phasors `excitation` (one per
+    /// port, amperes) at `frequency` hertz; as [`MeshSystem::currents`], the
+    /// internal loop currents through the reduction's back-transform.
+    ///
+    /// # Errors
+    ///
+    /// As [`MeshSystem::currents`].
+    pub fn currents(
+        &self,
+        frequency: f64,
+        excitation: &[Complex<f64>],
+    ) -> Result<CurrentSolution, SolveError> {
+        let system = self.system;
+        if frequency == 0.0 {
+            return system.currents(frequency, excitation);
+        }
+        let modal = solve_currents(
+            &system.currents_context(),
+            frequency,
+            excitation,
+            |omega, _| {
+                system
+                    .modal_internal(&self.blocks, omega, excitation)
+                    .ok_or(SolveError::Singular { frequency })
+            },
+        );
+        match modal {
+            Ok(solution) => {
+                // For passive R and L, |A_ij| <= sqrt(A_ii A_jj). Bound the
+                // unreduced apparent power before taking the small real part
+                // of Iᴴ V. Strong cancellation needs the reference solve.
+                let omega = TAU * frequency;
+                let scale: f64 = excitation
+                    .iter()
+                    .enumerate()
+                    .map(|(i, current)| {
+                        current.norm() * (system.r_pp[(i, i)] + omega * system.l_pp[(i, i)]).sqrt()
+                    })
+                    .sum();
+                if resolves_difference(0.5 * scale * scale, solution.power_balance.input_w.abs()) {
+                    return Ok(solution);
+                }
+            }
+            Err(SolveError::Singular { .. }) => (),
+            Err(error) => return Err(error),
+        }
+        system.currents(frequency, excitation)
+    }
+
+    /// `Z(ω)` at every one of `frequencies` (hertz), with provenance: as
+    /// [`MeshSystem::sweep`], every nonzero frequency through this
+    /// reduction. The reduction is already prepared, so `solve_s` covers
+    /// evaluation only; [`MeshSystem::sweep`] prepares its own and reports
+    /// that time as well.
+    ///
+    /// # Errors
+    ///
+    /// As [`MeshSystem::sweep`].
+    pub fn sweep(&self, frequencies: &[f64]) -> Result<SweepResult, SolveError> {
+        self.system
+            .evaluate_sweep(FrequencySweep::new(frequencies)?, Some(self))
+    }
+}
+
+/// Screen cancellation against the required modal/direct relative agreement.
+/// Allow a margin for rounding in the projections, accumulation and subtraction.
+fn resolves_difference(scale: f64, result: f64) -> bool {
+    const RELATIVE_TOLERANCE: f64 = 1e-11;
+    const ROUNDING_MARGIN: f64 = 32.0 * f64::EPSILON;
+    scale.is_finite()
+        && result.is_finite()
+        && ROUNDING_MARGIN * scale <= RELATIVE_TOLERANCE * result
+}
+
+/// Whether a sweep of `frequencies` on a system of `internal_meshes` internal
+/// loops prepares the modal reduction: enough nonzero frequencies to amortize
+/// it, and a factorization to save.
+fn selects_modal_reduction(frequencies: &[f64], internal_meshes: usize) -> bool {
+    internal_meshes > 0
+        && frequencies
+            .iter()
+            .filter(|&&frequency| frequency != 0.0)
+            .count()
+            >= MODAL_CROSSOVER_FREQUENCIES
+}
+
+/// The connected components of `m` nodes under the coupling of two symmetric
+/// matrices: `i` and `j` are adjacent when either entry `(i, j)` is nonzero.
+/// Each component's indices in increasing order, the components in
+/// increasing order of their first index.
+fn connected_components(first: &DMatrix<f64>, second: &DMatrix<f64>) -> Vec<Vec<usize>> {
+    let m = first.nrows();
+    // Union-find with the smaller index always the root, so a component's
+    // root is its first loop; paths are compressed as they are walked.
+    let mut parent: Vec<usize> = (0..m).collect();
+    let find = |parent: &mut [usize], start: usize| {
+        let mut root = start;
+        while parent[root] != root {
+            root = parent[root];
+        }
+        let mut node = start;
+        while parent[node] != root {
+            let next = parent[node];
+            parent[node] = root;
+            node = next;
+        }
+        root
+    };
+    for j in 1..m {
+        let (a, b) = (first.column(j), second.column(j));
+        for i in 0..j {
+            if a[i] != 0.0 || b[i] != 0.0 {
+                let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
+                match ri.cmp(&rj) {
+                    std::cmp::Ordering::Less => parent[rj] = ri,
+                    std::cmp::Ordering::Greater => parent[ri] = rj,
+                    std::cmp::Ordering::Equal => {}
+                }
+            }
+        }
+    }
+    let mut groups: Vec<Vec<usize>> = vec![Vec::new(); m];
+    for i in 0..m {
+        groups[find(&mut parent, i)].push(i);
+    }
+    groups
+        .into_iter()
+        .filter(|group| !group.is_empty())
+        .collect()
+}
+
+/// The square sub-matrix of `matrix` on the rows and columns `indices`.
+fn square_block(matrix: &DMatrix<f64>, indices: &[usize]) -> DMatrix<f64> {
+    DMatrix::from_fn(indices.len(), indices.len(), |a, b| {
+        matrix[(indices[a], indices[b])]
+    })
+}
+
+/// The rows `indices` of `matrix`, all its columns.
+fn row_block(matrix: &DMatrix<f64>, indices: &[usize]) -> DMatrix<f64> {
+    DMatrix::from_fn(indices.len(), matrix.ncols(), |a, j| {
+        matrix[(indices[a], j)]
+    })
+}
+
+/// `R + jωL` on the square sub-matrix of rows and columns `indices`, built
+/// straight from the real blocks.
+fn complex_block(
+    r: &DMatrix<f64>,
+    l: &DMatrix<f64>,
+    indices: &[usize],
+    omega: f64,
+) -> DMatrix<Complex<f64>> {
+    DMatrix::from_fn(indices.len(), indices.len(), |a, b| {
+        let (i, j) = (indices[a], indices[b]);
+        Complex::new(r[(i, j)], omega * l[(i, j)])
+    })
 }
 
 /// Extracts the port impedance matrix of `geometry` at every one of
@@ -970,65 +1501,57 @@ pub(crate) fn complex_diagonal(r: &[f64], l: &[f64], omega: f64) -> Vec<Complex<
         .collect()
 }
 
-/// The frequency sweep both solver paths share: validate every frequency,
-/// then evaluate `impedance_at` at all of them and package the result with
-/// its provenance.
-///
-/// Frequencies run concurrently on the `rayon` thread pool, in chunks of as
-/// many as fit [`SWEEP_MEMORY_BUDGET_BYTES`] at `bytes_per_solve` each. Each
-/// frequency is an independent deterministic computation, so the impedances
-/// do not depend on the number of threads. `bytes_per_solve` stays with the
-/// caller because only it knows what one of its own solves costs.
-///
-/// `solve_s` is measured here and `total_s` is `assembly_seconds` plus it;
-/// `inductance_seconds` is reported as `Timing::inductance_s` verbatim, so a
-/// matrix-free caller can pass its operator-build time instead.
-///
-/// # Errors
-///
-/// [`SolveError::InvalidFrequency`] for a negative or non-finite frequency,
-/// otherwise whatever `impedance_at` returns — the first failing frequency
-/// in list order.
-pub(crate) fn sweep_impedances(
-    frequencies: &[f64],
-    ports: &[Port],
-    counts: Counts,
-    bytes_per_solve: usize,
-    inductance_seconds: f64,
-    assembly_seconds: f64,
-    impedance_at: impl Fn(f64) -> Result<DMatrix<Complex<f64>>, SolveError> + Sync,
-) -> Result<SweepResult, SolveError> {
-    let start = Instant::now();
-    for (index, &frequency) in frequencies.iter().enumerate() {
-        check_frequency(index, frequency)?;
-    }
-    let concurrent = (SWEEP_MEMORY_BUDGET_BYTES / bytes_per_solve.max(1)).max(1);
+/// A frequency list validated before preparation, with the start of its solve timer.
+pub(crate) struct FrequencySweep<'a> {
+    frequencies: &'a [f64],
+    start: Instant,
+}
 
-    let mut impedance = Vec::with_capacity(frequencies.len());
-    for chunk in frequencies.chunks(concurrent) {
-        let solved: Vec<_> = chunk.par_iter().map(|&f| impedance_at(f)).collect();
-        for z in solved {
-            impedance.push(z?);
+impl<'a> FrequencySweep<'a> {
+    pub(crate) fn new(frequencies: &'a [f64]) -> Result<Self, SolveError> {
+        let start = Instant::now();
+        for (index, &frequency) in frequencies.iter().enumerate() {
+            check_frequency(index, frequency)?;
         }
+        Ok(Self { frequencies, start })
     }
-    let solve_seconds = start.elapsed().as_secs_f64();
-    Ok(SweepResult {
-        schema_version: SweepResult::SCHEMA_VERSION,
-        ports: ports.to_vec(),
-        frequencies_hz: frequencies.to_vec(),
-        impedance_ohm: impedance,
-        provenance: Provenance {
-            fasterhenry_version: crate::VERSION.to_owned(),
-            counts,
-            timing: Some(Timing {
-                threads: rayon::current_num_threads(),
-                inductance_s: inductance_seconds,
-                assembly_s: assembly_seconds,
-                solve_s: solve_seconds,
-                total_s: assembly_seconds + solve_seconds,
-            }),
-        },
-    })
+
+    pub(crate) fn evaluate(
+        self,
+        ports: &[Port],
+        counts: Counts,
+        concurrent: usize,
+        inductance_seconds: f64,
+        assembly_seconds: f64,
+        impedance_at: impl Fn(f64) -> Result<DMatrix<Complex<f64>>, SolveError> + Sync,
+    ) -> Result<SweepResult, SolveError> {
+        let Self { frequencies, start } = self;
+        let mut impedance = Vec::with_capacity(frequencies.len());
+        for chunk in frequencies.chunks(concurrent) {
+            let solved: Vec<_> = chunk.par_iter().map(|&f| impedance_at(f)).collect();
+            for z in solved {
+                impedance.push(z?);
+            }
+        }
+        let solve_seconds = start.elapsed().as_secs_f64();
+        Ok(SweepResult {
+            schema_version: SweepResult::SCHEMA_VERSION,
+            ports: ports.to_vec(),
+            frequencies_hz: frequencies.to_vec(),
+            impedance_ohm: impedance,
+            provenance: Provenance {
+                fasterhenry_version: crate::VERSION.to_owned(),
+                counts,
+                timing: Some(Timing {
+                    threads: rayon::current_num_threads(),
+                    inductance_s: inductance_seconds,
+                    assembly_s: assembly_seconds,
+                    solve_s: solve_seconds,
+                    total_s: assembly_seconds + solve_seconds,
+                }),
+            },
+        })
+    }
 }
 
 /// The shared inputs of the two `currents` implementations: the fields
@@ -1101,9 +1624,12 @@ pub(crate) fn solve_currents(
     ))
 }
 
-/// `pp − epᵀ · ee⁻¹ · ep` by LU factorization with partial pivoting; `None`
-/// if `ee` is exactly singular. The transpose is plain, not conjugated: the
-/// mesh impedance matrix is complex *symmetric*.
+/// `pp − epᵀ · ee⁻¹ · ep` by one LU factorization with partial pivoting of
+/// the whole internal block; `None` if `ee` is exactly singular. The
+/// transpose is plain, not conjugated: the mesh impedance matrix is complex
+/// *symmetric*. The monolithic reference the blockwise direct path and the
+/// modal path are checked against in the crate's tests.
+#[cfg(test)]
 fn schur_complement<T: ComplexField + Copy + Send + Sync>(
     ee: DMatrix<T>,
     ep: &DMatrix<T>,
@@ -1531,5 +2057,175 @@ mod congruence_tests {
         assert_eq!(ee.shape(), (0, 0));
         assert_eq!(ep.shape(), (0, 0));
         assert_eq!(pp.shape(), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::*;
+    use crate::geometry::{Node, SegmentDef};
+
+    const COPPER: f64 = 5.8e7;
+
+    /// A Manhattan chain: `bars` x-directed bars joined by y-directed jogs,
+    /// each segment a 3 × 2 bundle, one port across the chain. Its bundle
+    /// loops split into an x block and a y block.
+    fn manhattan(bars: usize) -> (MeshSystem, usize) {
+        let mut g = Geometry::new();
+        let mut nodes = Vec::new();
+        let (length, pitch) = (1e-3, 50e-6);
+        nodes.push(g.add_node(Node::new(0.0, 0.0, 0.0)).unwrap());
+        for bar in 0..bars {
+            let y = bar as f64 * pitch;
+            let x_far = if bar % 2 == 0 { length } else { 0.0 };
+            for (x, y) in [(x_far, y), (x_far, y + pitch)] {
+                nodes.push(g.add_node(Node::new(x, y, 0.0)).unwrap());
+            }
+        }
+        for pair in nodes.windows(2) {
+            g.add_segment(SegmentDef::new(pair[0], pair[1], 20e-6, 10e-6, COPPER))
+                .unwrap();
+        }
+        let ports = vec![Port::new(nodes[0], *nodes.last().unwrap())];
+        let system = MeshSystem::assemble(&g, &ports, &Discretization::uniform(3, 2)).unwrap();
+        let segments = g.segment_count();
+        (system, segments)
+    }
+
+    fn relative(a: &DMatrix<Complex<f64>>, b: &DMatrix<Complex<f64>>) -> f64 {
+        (a - b).norm() / b.norm()
+    }
+
+    #[test]
+    fn connected_components_follow_nonzero_coupling() {
+        let dense = DMatrix::from_element(4, 4, 1.0);
+        let zero = DMatrix::zeros(4, 4);
+        assert_eq!(connected_components(&dense, &zero), vec![vec![0, 1, 2, 3]]);
+        assert_eq!(
+            connected_components(&zero, &zero),
+            vec![vec![0], vec![1], vec![2], vec![3]]
+        );
+        // Block diagonal 2 + 2, stated out of order: groups by first index.
+        let mut m = DMatrix::zeros(4, 4);
+        for (i, j) in [(0, 1), (1, 0), (2, 3), (3, 2)] {
+            m[(i, j)] = 1.0;
+        }
+        assert_eq!(
+            connected_components(&m, &zero),
+            vec![vec![0, 1], vec![2, 3]]
+        );
+        // A single nonzero entry in either matrix joins the groups: 2 joins
+        // 0 through the inductance only.
+        let mut l = DMatrix::zeros(4, 4);
+        l[(2, 0)] = 1e-30;
+        l[(0, 2)] = 1e-30;
+        assert_eq!(connected_components(&m, &l), vec![vec![0, 1, 2, 3]]);
+        assert!(connected_components(&DMatrix::zeros(0, 0), &DMatrix::zeros(0, 0)).is_empty());
+    }
+
+    /// The blockwise direct path against the monolithic LU of the whole
+    /// internal system, and the blockwise modal reduction against a monolithic
+    /// reduction of the same system: the same answers to rounding.
+    #[test]
+    fn blocks_match_the_monolithic_solves() {
+        let (system, segments) = manhattan(6);
+        let m = system.counts().internal_meshes;
+        assert_eq!(m, segments * 5);
+        assert_eq!(system.internal_loop_components(), 2);
+        let blockwise = system.reduce().expect("reduces");
+        let monolithic = reduce_block(
+            system.r_ee.clone(),
+            &system.l_ee,
+            &system.r_ep,
+            &system.l_ep,
+            true,
+        )
+        .expect("reduces in one piece");
+        for frequency in [1e-3, 1e6, 1e9, 1e12] {
+            let omega = TAU * frequency;
+            let reference = schur_complement(
+                complex_impedance(&system.r_ee, &system.l_ee, omega),
+                &complex_impedance(&system.r_ep, &system.l_ep, omega),
+                complex_impedance(&system.r_pp, &system.l_pp, omega),
+            )
+            .unwrap();
+            let direct = system.impedance(frequency).unwrap();
+            let error = relative(&direct, &reference);
+            println!("direct blockwise vs monolithic at {frequency:e} Hz: {error:e}");
+            assert!(error <= 1e-13, "{error:e}");
+
+            let mut one_piece = complex_impedance(&system.r_pp, &system.l_pp, omega);
+            monolithic.subtract_schur_complement(omega, &mut one_piece);
+            let modal = blockwise.impedance(frequency).unwrap();
+            let error = relative(&modal, &one_piece);
+            println!("modal blockwise vs monolithic at {frequency:e} Hz: {error:e}");
+            assert!(error <= 1e-13, "{error:e}");
+            assert!(relative(&modal, &direct) <= 1e-13);
+
+            // And the internal loop currents, blockwise against one piece.
+            let x = [Complex::new(0.5, -0.25)];
+            let internal_blockwise = system.modal_internal(&blockwise.blocks, omega, &x).unwrap();
+            let mut out = vec![Complex::ZERO; m];
+            assert!(monolithic.solve_modal(omega, &x, &mut out));
+            let one_piece = DMatrix::from_column_slice(m, 1, &out);
+            assert!(relative(&internal_blockwise, &one_piece) <= 1e-13);
+        }
+        // At DC both are the real solve.
+        let dc = system.impedance(0.0).unwrap();
+        let reference = schur_complement(system.r_ee.clone(), &system.r_ep, system.r_pp.clone())
+            .unwrap()
+            .map(|re| Complex::new(re, 0.0));
+        assert!(relative(&dc, &reference) <= 1e-13);
+        assert_eq!(blockwise.impedance(0.0).unwrap(), dc);
+    }
+
+    #[test]
+    fn current_sweep_validates_before_preparing_and_times_the_attempt() {
+        let (system, _) = manhattan(6);
+        let mut frequencies = vec![1e6; MODAL_CROSSOVER_FREQUENCIES];
+        frequencies.push(f64::NAN);
+        assert!(matches!(
+            system.sweep_preparing(&frequencies, || panic!("prepared an invalid sweep")),
+            Err(SolveError::InvalidFrequency {
+                index: MODAL_CROSSOVER_FREQUENCIES,
+                ..
+            })
+        ));
+        frequencies.pop();
+        let mut elapsed = None;
+        let (result, reduction) = system
+            .sweep_preparing(&frequencies, || {
+                let start = Instant::now();
+                let reduction = system.reduce();
+                elapsed = Some(start.elapsed().as_secs_f64());
+                reduction
+            })
+            .unwrap();
+        assert!(reduction.is_some());
+        let timing = result.provenance.timing.unwrap();
+        assert!(timing.solve_s >= elapsed.unwrap());
+        assert_eq!(timing.total_s, timing.assembly_s + timing.solve_s);
+    }
+
+    /// A rejected reduction — here a resistance block made indefinite — sends
+    /// the automatic sweep back to the direct path, result unchanged.
+    #[test]
+    fn a_rejected_reduction_falls_back_to_the_direct_sweep() {
+        let (mut system, _) = manhattan(6);
+        system.r_ee[(0, 0)] = -system.r_ee[(0, 0)].abs();
+        assert!(system.reduce().is_none());
+        let frequencies = vec![1e9; MODAL_CROSSOVER_FREQUENCIES];
+        assert!(system.reduce_for(&frequencies).is_none());
+        let (result, handle) = system.sweep_for_currents(&frequencies).unwrap();
+        assert!(handle.is_none());
+        let automatic = system.sweep(&frequencies).unwrap().without_timing();
+        assert_eq!(result.without_timing(), automatic);
+        assert_eq!(
+            automatic,
+            system.sweep_direct(&frequencies).unwrap().without_timing()
+        );
+        for (z, &f) in automatic.impedance_ohm.iter().zip(&frequencies) {
+            assert_eq!(z, &system.impedance(f).unwrap());
+        }
     }
 }
