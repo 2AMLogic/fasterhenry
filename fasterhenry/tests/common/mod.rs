@@ -27,6 +27,8 @@
 //! it, and an unused item in a private module is a warning the workspace
 //! denies.
 
+pub mod modal_currents;
+
 use fasterhenry::{Discretization, Geometry, Node, NodeId, Port, SegmentDef, Subdivision};
 
 /// Copper conductivity, siemens per metre.

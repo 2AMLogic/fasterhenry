@@ -103,7 +103,7 @@ fn the_reduction_reproduces_the_direct_solve() {
             let ep = complex(&r_ep, &l_ep, omega);
             let expected = direct(&r, &l, &ep, omega);
             let mut z = DMatrix::zeros(3, 3);
-            assert!(reduced.subtract_schur_complement(omega, &mut z));
+            reduced.subtract_schur_complement(omega, &mut z);
             assert!(
                 relative(&(-&z), &expected) < 1e-12,
                 "n = {n}, ω = {omega:e}: {}",
@@ -184,10 +184,48 @@ fn a_rank_deficient_inductance_is_reduced_with_nonnegative_eigenvalues() {
     assert!(reduced.eigenvalues.iter().all(|&v| v >= 0.0));
     let expected = direct(&r, &l, &complex(&ep, &ep, OMEGA), OMEGA);
     let mut z = DMatrix::zeros(2, 2);
-    assert!(reduced.subtract_schur_complement(OMEGA, &mut z));
+    reduced.subtract_schur_complement(OMEGA, &mut z);
     assert!(
         relative(&(-&z), &expected) < 1e-9,
         "{}",
         relative(&(-&z), &expected)
     );
+}
+
+#[test]
+fn an_eigensolver_out_of_iterations_is_rejected() {
+    let (r, l, r_ep, l_ep) = pencil_matrices(12, 2, 7);
+    assert_eq!(
+        reduce_block_within(r, &l, &r_ep, &l_ep, false, 1).unwrap_err(),
+        Rejection::EigenSolver
+    );
+}
+
+#[test]
+fn a_non_finite_inductance_is_rejected() {
+    let (r, mut l, r_ep, l_ep) = pencil_matrices(4, 1, 7);
+    l[(2, 2)] = f64::INFINITY;
+    assert_eq!(
+        reduce_block(r, &l, &r_ep, &l_ep, false).unwrap_err(),
+        Rejection::NonFinite
+    );
+}
+
+#[test]
+fn reduction_budget_limits_scratch_retained_storage_and_fallback() {
+    let plan = |sizes: &[usize], ports, back, direct, budget| {
+        ReductionBudget::new(sizes.iter().copied(), ports, back, direct, budget)
+    };
+    let gib2 = super::super::SWEEP_MEMORY_BUDGET_BYTES;
+    assert!(plan(&[8000], 1, false, 32 * 8001 * 8001, gib2).is_none());
+    assert!(plan(&[1; 1024], 512, false, 0, gib2).is_none());
+
+    let sizes = [12, 12];
+    let roomy = plan(&sizes, 2, true, 0, 100_000).unwrap();
+    assert!(roomy.concurrent_blocks >= 2);
+    let tight = plan(&sizes, 2, true, 0, roomy.retained_bytes + 16_000).unwrap();
+    assert_eq!(tight.concurrent_blocks, 1);
+    assert!(plan(&sizes, 2, true, 16_001, tight.retained_bytes + 16_000).is_none());
+    let bare = plan(&sizes, 2, false, 0, 100_000).unwrap();
+    assert_eq!(roomy.retained_bytes - bare.retained_bytes, 2 * 8 * 12 * 12);
 }

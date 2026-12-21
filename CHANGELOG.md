@@ -33,18 +33,17 @@ enforces this over every published document.
   1.8–2.0× at 20 frequencies and 3.8–4.8× at 50 on 500–2 500 internal
   loops); below that, at zero frequency, and whenever the reduction is
   rejected (an indefinite `R_ee`, an eigensolve out of iterations, a
-  significantly negative eigenvalue, a non-finite value) the direct path
+  significantly negative eigenvalue, a non-finite value, excessive cancellation,
+  or insufficient working memory) the direct path
   runs as before and remains the reference. `Z(ω)` and `--currents` agree
   with the direct path to `1e-11` or better on the crate's fixtures, from
   1 mHz to 1 THz.
 - `fasterhenry::MeshSystem::reduce` and
   `fasterhenry::MeshSystem::reduce_for` prepare that reduction explicitly
   as a `fasterhenry::ModalReduction`, with `impedance`, `currents` and
-  `sweep`; `reduce_for` applies the sweep's own rule, so a front end that
-  sweeps and then asks for currents prepares it once and evaluates both
-  through it — which `fasterhenry run --currents` and the Workbench's
-  export now do (one reduction in place of a complex LU per frequency for
-  the sweep and another per frequency for the currents). The reduction
+  `sweep`. The CLI and Workbench call `MeshSystem::sweep_for_currents`
+  to time one preparation attempt and reuse its result for both the sweep
+  and the current output, including direct fallback. The reduction
   borrows the system and holds the back-transform to internal loop
   currents (`8 m_b²` bytes per block); drop it to free them.
   `fasterhenry::MeshSystem::sweep_direct` is the direct sweep at any

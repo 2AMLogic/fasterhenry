@@ -193,29 +193,15 @@ impl Assembled {
         }
     }
 
-    /// Through a prepared reduction when there is one (already prepared:
-    /// no factorization), otherwise each path sweeps its own way.
-    fn sweep(
+    fn sweep_for_currents(
         &self,
-        reduction: Option<&ModalReduction<'_>>,
         frequencies: &[f64],
-    ) -> Result<SweepResult, String> {
-        match (reduction, self) {
-            (Some(r), _) => r.sweep(frequencies),
-            (None, Self::Dense(s)) => s.sweep(frequencies),
-            (None, Self::Iterative(s)) => s.sweep(frequencies),
-        }
-        .map_err(|e| e.to_string())
-    }
-
-    /// The modal reduction a dense sweep of `frequencies` prepares
-    /// (`MeshSystem::reduce_for`); `None` on the iterative path and for a
-    /// sweep too short to amortize it.
-    fn reduce_for(&self, frequencies: &[f64]) -> Option<ModalReduction<'_>> {
+    ) -> Result<(SweepResult, Option<ModalReduction<'_>>), String> {
         match self {
-            Self::Dense(s) => s.reduce_for(frequencies),
-            Self::Iterative(_) => None,
+            Self::Dense(s) => s.sweep_for_currents(frequencies),
+            Self::Iterative(s) => s.sweep(frequencies).map(|result| (result, None)),
         }
+        .map_err(|error| error.to_string())
     }
 
     fn currents(
@@ -336,8 +322,7 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
 
     warnings.extend(assembled.warnings());
     // One reduction serves the sweep and the currents of a long dense sweep.
-    let reduction = assembled.reduce_for(&frequencies);
-    let sweep_result = assembled.sweep(reduction.as_ref(), &frequencies)?;
+    let (sweep_result, reduction) = assembled.sweep_for_currents(&frequencies)?;
 
     let n_ports = problem.ports.len();
     let excitation: Vec<Complex<f64>> = match req.excitation {

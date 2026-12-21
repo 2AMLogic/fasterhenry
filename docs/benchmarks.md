@@ -381,9 +381,10 @@ reduction costs 4–9 single LUs but the paths cross near 10.
 The reduction reproduces the direct path to rounding, and the direct path
 stays the reference and the fallback (`MeshSystem::impedance`,
 `sweep_direct`): a sweep takes the modal path only when the reduction is
-accepted — positive-definite `R_ee`, a converged eigensolve with no
-significantly negative eigenvalue, all finite — and falls back on a
-frequency at which the reduction evaluates to a non-finite value. Relative
+accepted. Preparation checks the memory budget, the Cholesky factorization,
+the eigensolver's convergence, the eigenvalues and finiteness. Each frequency
+uses direct LU at DC, on non-finite results, or when cancellation can consume
+the required precision. Relative
 Frobenius error `‖Z_modal − Z_direct‖_F / ‖Z_direct‖_F`, worst over
 DC-adjacent (1 mHz) through 1 THz (`fasterhenry/tests/solve.rs`,
 `tests/currents.rs`, `tests/plane_validation.rs`):
@@ -393,31 +394,30 @@ DC-adjacent (1 mHz) through 1 THz (`fasterhenry/tests/solve.rs`,
 | single-port bar, 5 × 3 uniform | 14 | 1 | 3.5e-16 |
 | three-port coupled structure (bundles, bend, ring, floating bar) | 34 | 1 | 2.3e-15 |
 | bar, 6 × 4 graded (ratio 2) | 23 | 1 | 1.8e-14 |
-| bar, skin-depth graded at 1 GHz | 161 | 1 | 7.5e-12 |
+| bar, skin-depth graded at 1 GHz (301 log-spaced nonzero frequencies) | 161 | 1 | 1.04e-12 |
 | trace beside a floating, finely cut ring | 26 | 1 | 1.4e-15 |
 | serpentine (Manhattan) | 72 | 2 | 1.7e-15 |
 | trace over a ground plane (`plane_validation.rs`) | 97 | 1 | 3.0e-15 |
 
-Filament currents, segment currents and dissipated power agree to the same
-`1e-11` (worst 4e-14) under unit and nontrivial complex multiport
-excitation. Two quantities are bounded at `1e-9` instead, on either path:
-the input power `½ Re(Iᴴ V)` under a complex excitation at 1 THz, which is a
-difference of terms `|I| |V|` (4e4 V cancelling to 3 mV on the bar), and the
-power-balance residual that follows from it. The blockwise direct solve is
-the monolithic LU bit for bit (the elimination never mixes blocks), the
-blockwise and the monolithic modal reductions of the same system agree to
-3.5e-15, and both paths match the independent textbook solve of the mesh
-equations to 3e-15 on the two-block serpentine.
+Filament currents, port voltages, dissipated power and input power agree
+with direct solves to `1e-11` under unit and complex excitation, including
+the graded bar, floating ring and ground plane. The input-power comparison
+is separate from the physical power-balance residual, which also includes
+roundoff in the direct path.
 
-The one place the reduction needed care is the DC limit. For a bundle of
-thin filaments the port loop's resistance exceeds the bundle's by four
-orders of magnitude or more (the skin-depth-graded bar: 232 Ω against
-4.9 mΩ), and a modal sum of DC terms as large as the larger of the two
-rounds at its level — `1e-10` relative on that fixture, where the direct LU
-rounds at the level of the result. The reduction therefore evaluates the
-Schur complement as *its DC value, taken from the direct LU, plus the change
-since*, a sum of terms that vanish with `ω`; that brought the fixture from
-8.1e-11 to 7.5e-12, the error of its 1 MHz point.
+The DC-anchored Schur complement can still subtract two large terms to
+produce a small driving-point impedance. On the skin-depth-graded bar a
+301-point logarithmic sweep from 1 mHz to 1 THz gave a worst discrepancy
+of `4.76e-11` at 22.39 kHz before screening. The solver compares
+`32 ε |Z_pp,ii|` with `1e-11 |Z_ii|` at each driven port and falls back to
+LU if the former exceeds the latter. For currents it screens the small
+real input power against the unreduced apparent-power scale for the
+applied excitation. This also covers the 5 × 3 uniform bar at 1 THz with
+`1−j` A excitation. Both paths use the direct current solve at DC.
+
+The blockwise direct solve is the monolithic LU bit for bit on the two-block
+serpentine. Blockwise and monolithic modal reductions agree to `3.5e-15`
+there, and both paths match the independent textbook solve to `3e-15`.
 
 ## FastHenry example corpus (#74)
 

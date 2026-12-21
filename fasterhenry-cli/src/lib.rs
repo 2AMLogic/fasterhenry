@@ -161,7 +161,11 @@ pub fn run_reporting_with(
     choice: SolverChoice,
 ) -> Result<(SweepResult, Vec<String>), String> {
     let (frequencies, system, warnings) = prepared(problem, frequency_override, choice)?;
-    let result = system.sweep(None, &frequencies)?;
+    let result = match &system {
+        System::Dense(s) => s.sweep(&frequencies),
+        System::Iterative(s) => s.sweep(&frequencies),
+    }
+    .map_err(|error| error.to_string())?;
     Ok((result, warnings))
 }
 
@@ -184,21 +188,6 @@ impl System {
         }
     }
 
-    /// With a reduction in hand, the sweep evaluates through it (it has
-    /// already been prepared); otherwise each path sweeps its own way.
-    fn sweep(
-        &self,
-        reduction: Option<&ModalReduction<'_>>,
-        frequencies: &[f64],
-    ) -> Result<SweepResult, String> {
-        match (reduction, self) {
-            (Some(reduction), _) => reduction.sweep(frequencies),
-            (None, Self::Dense(system)) => system.sweep(frequencies),
-            (None, Self::Iterative(system)) => system.sweep(frequencies),
-        }
-        .map_err(|error| error.to_string())
-    }
-
     /// Currents for the given port-current excitation (one peak phasor
     /// per port, in port order); [`fasterhenry::unit_excitation`] for 1 A
     /// into port 1, the other ports open. With a reduction in hand, through
@@ -217,14 +206,15 @@ impl System {
         .map_err(|error| error.to_string())
     }
 
-    /// The modal reduction a dense sweep of `frequencies` prepares
-    /// ([`MeshSystem::reduce_for`]); `None` on the iterative path and for a
-    /// sweep too short to amortize it.
-    fn reduce_for(&self, frequencies: &[f64]) -> Option<ModalReduction<'_>> {
+    fn sweep_for_currents(
+        &self,
+        frequencies: &[f64],
+    ) -> Result<(SweepResult, Option<ModalReduction<'_>>), String> {
         match self {
-            Self::Dense(system) => system.reduce_for(frequencies),
-            Self::Iterative(_) => None,
+            Self::Dense(s) => s.sweep_for_currents(frequencies),
+            Self::Iterative(s) => s.sweep(frequencies).map(|result| (result, None)),
         }
+        .map_err(|error| error.to_string())
     }
 }
 
@@ -353,8 +343,7 @@ pub fn run_with_currents_excitation(
         None => fasterhenry::unit_excitation(ports),
     };
     let (frequencies, system, warnings) = prepared(problem, frequency_override, choice)?;
-    let reduction = system.reduce_for(&frequencies);
-    let result = system.sweep(reduction.as_ref(), &frequencies)?;
+    let (result, reduction) = system.sweep_for_currents(&frequencies)?;
     let io = |error: std::io::Error| format!("cannot write currents CSV: {error}");
     writeln!(csv, "{CURRENTS_CSV_HEADER}").map_err(io)?;
     let mut blocks = Vec::with_capacity(frequencies.len());

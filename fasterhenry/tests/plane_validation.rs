@@ -1042,6 +1042,12 @@ fn modal_sweep_matches_the_direct_path_over_a_ground_plane() {
         system.internal_loop_components(),
         system.counts().filaments
     );
+    common::modal_currents::assert_modal_currents_match(
+        "trace over plane",
+        &system,
+        ports.len(),
+        &[0.0, 1e-3, 1e6, 1e9, 1e12],
+    );
     let reduced = system.reduce().expect("the plane's loops reduce");
     for frequency in [0.0, 1e-3, 1e3, 1e6, 1e9, 1e12] {
         let direct = system.impedance(frequency).unwrap();

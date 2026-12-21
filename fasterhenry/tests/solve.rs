@@ -1318,6 +1318,37 @@ fn modal_reduction_matches_the_direct_path_at_every_frequency() {
 }
 
 #[test]
+fn modal_currents_beside_a_floating_ring_match_direct() {
+    let (geometry, ports, discretization) = trace_and_ring();
+    let system = MeshSystem::assemble(&geometry, &ports, &discretization).unwrap();
+    common::modal_currents::assert_modal_currents_match(
+        "floating ring",
+        &system,
+        ports.len(),
+        &MODAL_FREQUENCIES,
+    );
+}
+
+#[test]
+fn dense_graded_bar_sweep_matches_direct_between_decades() {
+    let (geometry, ports, discretization) = bundled_bar(Discretization::skin_depth(1e9, 0.5, 2.0));
+    let system = MeshSystem::assemble(&geometry, &ports, &discretization).unwrap();
+    let frequencies: Vec<_> = (0..=300)
+        .map(|k| 10f64.powf(-3.0 + f64::from(k) / 20.0))
+        .collect();
+    let automatic = system.sweep(&frequencies).unwrap();
+    let direct = system.sweep_direct(&frequencies).unwrap();
+    let (frequency, worst) = frequencies
+        .iter()
+        .zip(automatic.impedance_ohm.iter().zip(&direct.impedance_ohm))
+        .map(|(&f, (a, b))| (f, max_relative_difference(a, b)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    println!("graded bar, 301 points: worst {worst:e} at {frequency:e} Hz");
+    assert!(worst <= MODAL_TOLERANCE, "{frequency:e} Hz: {worst:e}");
+}
+
+#[test]
 fn modal_sweep_equals_its_pointwise_evaluation_and_keeps_the_list() {
     let (geometry, ports, discretization) = coupled_structure();
     let system = MeshSystem::assemble(&geometry, &ports, &discretization).unwrap();
@@ -1445,6 +1476,10 @@ fn a_system_without_internal_loops_reduces_to_nothing() {
         assert_eq!(z, &system.impedance(f).unwrap());
     }
     assert!(system.reduce_for(&frequencies.repeat(10)).is_none());
+    assert!(matches!(
+        reduced.impedance(f64::MAX),
+        Err(SolveError::Singular { .. })
+    ));
 }
 
 #[test]

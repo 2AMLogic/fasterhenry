@@ -51,8 +51,7 @@
 //!   evaluation divides by anything small.
 //!
 //! At evaluation, a non-finite result is likewise left to the caller's
-//! direct path ([`BlockReduction::subtract_schur_complement`] and
-//! [`BlockReduction::solve_modal`] report it).
+//! direct path after assembly of the port impedance or current solution.
 
 use nalgebra::linalg::{Cholesky, SymmetricEigen};
 use nalgebra::DMatrix;
@@ -83,6 +82,50 @@ pub(super) enum Rejection {
     /// An eigenvalue of the pencil is negative beyond the rounding scale;
     /// the value is `λ / λ_max`.
     NegativeEigenvalue(f64),
+}
+
+/// Workspace estimates beyond the assembled mesh, in bytes. Reserve all final
+/// blocks first so that parallel preparation and a subsequent direct fallback
+/// can each fit alongside them.
+pub(super) struct ReductionBudget {
+    pub retained_bytes: usize,
+    pub concurrent_blocks: usize,
+}
+
+impl ReductionBudget {
+    pub(super) fn new(
+        block_sizes: impl Iterator<Item = usize>,
+        ports: usize,
+        with_back_transform: bool,
+        direct_bytes: usize,
+        budget: usize,
+    ) -> Option<Self> {
+        // Count in u128 so estimates for allocated matrices also work on wasm32.
+        let p = ports as u128;
+        let block_header = std::mem::size_of::<super::ReducedBlock<'_>>() as u128;
+        let mut retained = 0u128;
+        let mut largest_scratch = 0u128;
+        for size in block_sizes {
+            let m = size as u128;
+            // Eigenvalues, U and W, DC port matrix, optional back-transform.
+            let elements = m + 2 * m * p + p * p + u128::from(with_back_transform) * m * m;
+            retained += 8 * elements + block_header;
+            // Extracted blocks, factors and transposes, the pencil, eigensolver
+            // and parallel triangular-solve work arrays, plus the staged block.
+            let work_elements = 8 * m * m + 6 * m * p + 4 * m + p * p;
+            largest_scratch = largest_scratch.max(8 * work_elements + block_header);
+        }
+        let retained_bytes = usize::try_from(retained).ok()?;
+        let free = budget.checked_sub(retained_bytes)?;
+        let scratch = usize::try_from(largest_scratch).ok()?;
+        if scratch != 0 && scratch.max(direct_bytes) > free {
+            return None;
+        }
+        Some(Self {
+            retained_bytes,
+            concurrent_blocks: (free / scratch.max(1)).max(1),
+        })
+    }
 }
 
 /// One block's real, frequency-independent reduction.
@@ -305,12 +348,8 @@ impl BlockReduction {
     /// Subtracts the block's share of `Z_pe · Z_ee⁻¹ · Z_ep` at `omega` from
     /// `z` (`p × p`), in two parts: its value at zero frequency from the
     /// direct path, then the change since, as a sum of small terms — see
-    /// [`variation`]. `false` if the result is not finite.
-    pub(super) fn subtract_schur_complement(
-        &self,
-        omega: f64,
-        z: &mut DMatrix<Complex<f64>>,
-    ) -> bool {
+    /// [`variation`]. The caller checks the final port matrix.
+    pub(super) fn subtract_schur_complement(&self, omega: f64, z: &mut DMatrix<Complex<f64>>) {
         let (m, p) = (self.u.nrows(), self.u.ncols());
         for k in 0..p {
             for j in 0..p {
@@ -330,7 +369,6 @@ impl BlockReduction {
                 z[(j, k)] -= sum;
             }
         }
-        z.iter().all(|v| v.is_finite())
     }
 
     /// Writes the block's share of `Z_ee⁻¹ · Z_ep · x` at `omega` for the
