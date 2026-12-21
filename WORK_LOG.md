@@ -13,6 +13,8 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ### 2026-12-21
 
+- **PR #513**: refactor: extract ground-plane grammar from inp.rs into child module
+- **Issue #171** (closed): Refactor: split the 8.5k-line fasterhenry-cli/src/inp.rs into an inp/ module directory
 - **PR #510**: perf: reduce the dense internal-loop pencil once for multi-frequency sweeps
 - **Issue #509** (closed): Accelerate multi-frequency dense PEEC sweeps via real generalized modal reduction of (R_ee, L_ee)
 
