@@ -13,14 +13,12 @@ use std::path::Path;
 use std::time::Instant;
 
 use fasterhenry::{
-    unit_excitation, ConductorPeak, Counts, CurrentSolution, Filament, IterativeParams,
-    IterativeSystem, MeshSystem, ModalReduction, Port, PowerBalance, Solver, SolverChoice,
-    SweepResult, VERSION,
+    unit_excitation, ConductorPeak, Counts, Port, PowerBalance, Solver, SolverChoice, VERSION,
 };
 use fasterhenry_cli::inp::{self, ParseOptions};
 use fasterhenry_cli::materials::{self, Conductivity, ConductivityReport};
 use fasterhenry_cli::spice::{subckt_name_from_path, write_spice_subckt, FALLBACK_SUBCKT_NAME};
-use fasterhenry_cli::{currents_block, currents_frequency_summary, Problem};
+use fasterhenry_cli::{assemble_system, currents_block, currents_frequency_summary, Problem};
 use num_complex::Complex;
 use serde::{Deserialize, Serialize};
 
@@ -162,63 +160,6 @@ pub enum SolveResponse {
     },
 }
 
-enum Assembled {
-    Dense(Box<MeshSystem>),
-    Iterative(Box<IterativeSystem>),
-}
-
-impl Assembled {
-    fn solver(&self) -> Solver {
-        match self {
-            Self::Dense(_) => Solver::Dense,
-            Self::Iterative(_) => Solver::Iterative,
-        }
-    }
-
-    fn filaments(&self) -> &[Filament] {
-        match self {
-            Self::Dense(s) => s.filaments(),
-            Self::Iterative(s) => s.filaments(),
-        }
-    }
-
-    fn warnings(&self) -> Vec<String> {
-        match self {
-            Self::Dense(s) => s
-                .truncation_warnings()
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            Self::Iterative(_) => Vec::new(),
-        }
-    }
-
-    fn sweep_for_currents(
-        &self,
-        frequencies: &[f64],
-    ) -> Result<(SweepResult, Option<ModalReduction<'_>>), String> {
-        match self {
-            Self::Dense(s) => s.sweep_for_currents(frequencies),
-            Self::Iterative(s) => s.sweep(frequencies).map(|result| (result, None)),
-        }
-        .map_err(|error| error.to_string())
-    }
-
-    fn currents(
-        &self,
-        reduction: Option<&ModalReduction<'_>>,
-        frequency: f64,
-        excitation: &[Complex<f64>],
-    ) -> Result<CurrentSolution, String> {
-        match (reduction, self) {
-            (Some(r), _) => r.currents(frequency, excitation),
-            (None, Self::Dense(s)) => s.currents(frequency, excitation),
-            (None, Self::Iterative(s)) => s.currents(frequency, excitation),
-        }
-        .map_err(|e| e.to_string())
-    }
-}
-
 /// Executes a [`SolveRequest`] completely in memory and returns a JSON-ready
 /// [`SolveResponse`].
 pub fn solve_request(req: SolveRequest) -> SolveResponse {
@@ -299,30 +240,11 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
         ));
     }
 
-    let chosen_solver = fasterhenry_cli::solver_for(&problem, req.solver)?;
-    let assembled = if chosen_solver == Solver::Iterative {
-        IterativeSystem::assemble(
-            &problem.geometry,
-            &problem.ports,
-            &problem.discretization,
-            &IterativeParams::default(),
-        )
-        .map(|s| Assembled::Iterative(Box::new(s)))
-        .map_err(|e| e.to_string())?
-    } else {
-        MeshSystem::assemble_with_coupling(
-            &problem.geometry,
-            &problem.ports,
-            &problem.discretization,
-            &problem.coupling,
-        )
-        .map(|s| Assembled::Dense(Box::new(s)))
-        .map_err(|e| e.to_string())?
-    };
+    let system = assemble_system(&problem, req.solver)?;
 
-    warnings.extend(assembled.warnings());
+    warnings.extend(system.warnings());
     // One reduction serves the sweep and the currents of a long dense sweep.
-    let (sweep_result, reduction) = assembled.sweep_for_currents(&frequencies)?;
+    let (sweep_result, sweep_currents) = system.sweep_for_currents(&frequencies)?;
 
     let n_ports = problem.ports.len();
     let excitation: Vec<Complex<f64>> = match req.excitation {
@@ -347,13 +269,13 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
         .unwrap_or_else(|| FALLBACK_SUBCKT_NAME.to_owned());
 
     let currents_start = Instant::now();
-    let raw_filaments = assembled.filaments();
+    let raw_filaments = system.filaments();
     let mut filament_boxes = Vec::with_capacity(raw_filaments.len());
     let mut by_frequency = Vec::with_capacity(frequencies.len());
     let mut cli_currents_blocks = Vec::with_capacity(frequencies.len());
 
     for (k, &freq) in frequencies.iter().enumerate() {
-        let sol = assembled.currents(reduction.as_ref(), freq, &excitation)?;
+        let sol = sweep_currents.currents(freq, &excitation)?;
         if k == 0 {
             for (f_geom, f_cur) in raw_filaments.iter().zip(&sol.filaments) {
                 let s = f_geom.start();
@@ -440,7 +362,7 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
 
     Ok(SolvePayload {
         version: VERSION,
-        solver: assembled.solver(),
+        solver: system.solver(),
         counts: sweep_result.provenance.counts,
         timing_ms,
         warnings,
@@ -516,6 +438,79 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Two traces one extent apart whose `.couples` drops their mutual
+    /// term: a dense-path problem, which says so, and one the iterative
+    /// path refuses.
+    fn truncating_deck() -> &'static str {
+        "\
+.units mm
+.default sigma=5.8e4 z=0 w=0.2 h=0.035
+na1 x=0 y=0
+na2 x=10 y=0
+nb1 x=0 y=1
+nb2 x=10 y=1
+ea na1 na2 group=left
+eb nb1 nb2 group=right
+.external na1 na2 A
+.external nb1 nb2 B
+.couples left
+.freq fmin=1e9 fmax=1e9 ndec=1
+.end
+"
+    }
+
+    /// The solve paths are the CLI's: a truncating deck runs dense and
+    /// reports the truncation warning the CLI reports, and asking for the
+    /// iterative path is refused in the CLI's words.
+    #[test]
+    fn truncation_warns_on_the_dense_path_and_refuses_the_iterative_one() {
+        let deck = truncating_deck();
+        let problem = Problem::from(inp::parse(deck).unwrap());
+        let SolveResponse::Ok(payload) = solve_request(SolveRequest {
+            deck: Some(deck.to_owned()),
+            ..SolveRequest::default()
+        }) else {
+            panic!("expected Ok");
+        };
+        assert_eq!(payload.solver, Solver::Dense);
+        let (_, cli_warnings) = fasterhenry_cli::run_reporting(&problem, None).unwrap();
+        assert_eq!(cli_warnings.len(), 1, "{cli_warnings:?}");
+        assert_eq!(payload.warnings, cli_warnings);
+
+        let SolveResponse::Error { error } = solve_request(SolveRequest {
+            deck: Some(deck.to_owned()),
+            solver: SolverChoice::Iterative,
+            ..SolveRequest::default()
+        }) else {
+            panic!("expected Error");
+        };
+        assert_eq!(
+            error,
+            fasterhenry_cli::solver_for(&problem, SolverChoice::Iterative).unwrap_err()
+        );
+    }
+
+    /// The browser cap is checked before anything is assembled: a request
+    /// over its cap is refused in the cap's words even when its solve path
+    /// would be refused too, since that path is chosen inside the assembly
+    /// the cap precedes.
+    #[test]
+    fn browser_cap_rejects_an_oversized_request_before_assembly() {
+        let SolveResponse::Error { error } = solve_request(SolveRequest {
+            deck: Some(truncating_deck().to_owned()),
+            solver: SolverChoice::Iterative,
+            max_filaments: Some(1),
+            ..SolveRequest::default()
+        }) else {
+            panic!("expected Error");
+        };
+        assert!(
+            error.contains("exceeding the browser interactive cap of 1"),
+            "{error}"
+        );
+        assert!(!error.contains(".couples"), "{error}");
     }
 
     #[test]
