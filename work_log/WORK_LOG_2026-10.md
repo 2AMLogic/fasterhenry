@@ -2,6 +2,43 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-21
+
+- **PR #211**: Bump Repo Skills 0.24.3 -> 0.24.7
+- **PR #209**: chore(loom): resync installed Loom to v0.19.1201
+- **PR #161**: feat: accept fractional .freq ndec, plus compat sweep edge cases
+- **Issue #154** (closed): Deck reader: accept fractional .freq ndec (documented), plus compat sweep edge cases
+
+### 2026-10-20
+
+- **PR #189**: feat(tools): add isolated FastHenry oracle workflow and runner
+- **PR #204**: chore(loom): resync installed Loom to v0.19.1194
+- **PR #202**: chore(loom): resync installed Loom to v0.19.1193
+
+### 2026-10-17
+
+- **PR #200**: chore(loom): resync installed Loom to v0.19.1182
+
+### 2026-10-16
+
+- **PR #194**: Bump Repo Skills 0.24.1 -> 0.24.3
+- **PR #178**: fix(cli): reject output destinations that alias the input or each other
+- **PR #164**: Deck reader: case-insensitive node names and .equiv pseudonyms
+- **Issue #175** (closed): CLI: reject output destinations that alias the input or each other
+- **Issue #156** (closed): Deck reader: case-insensitive node names and .equiv pseudonyms (documented)
+
+### 2026-10-15
+
+- **PR #179**: fix(cli): normalize SPICE subckt names derived from file names
+- **PR #162**: feat: support segwid1/segwid2 meshed planes (#155)
+- **Issue #176** (closed): SPICE export: normalize filename-derived subcircuit names into one safe token
+- **Issue #155** (closed): Deck reader: support segwid1/segwid2 meshed planes (documented)
+- **PR #188**: docs: record documented vs hypothesised plane node placement in compat table
+- **PR #184**: Bump Repo Skills 0.19.5 -> 0.24.1
+- **PR #177**: fix(cli): propagate final buffered MAT output failures
+- **Issue #174** (closed): CLI: propagate final buffered MAT output failures
+- **Issue #158** (closed): Investigate: FastHenry nonuniform-plane node placement vs our cell-centre model
+
 ### 2026-10-14
 
 - **PR #169**: docs: align benchmark speed summary with table (1k serpentine within noise)
