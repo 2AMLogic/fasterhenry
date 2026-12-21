@@ -25,8 +25,8 @@ use std::path::Path;
 
 use fasterhenry::geometry::Geometry;
 use fasterhenry::{
-    CurrentSolution, IterativeParams, IterativeSystem, MeshSystem, ModalReduction, Solver,
-    SolverChoice, SweepResult,
+    CurrentSolution, Filament, IterativeParams, IterativeSystem, MeshSystem, ModalReduction,
+    Solver, SolverChoice, SweepResult,
 };
 use num_complex::Complex;
 
@@ -162,22 +162,47 @@ pub fn run_reporting_with(
 ) -> Result<(SweepResult, Vec<String>), String> {
     let (frequencies, system, warnings) = prepared(problem, frequency_override, choice)?;
     let result = match &system {
-        System::Dense(s) => s.sweep(&frequencies),
-        System::Iterative(s) => s.sweep(&frequencies),
+        AssembledSystem::Dense(s) => s.sweep(&frequencies),
+        AssembledSystem::Iterative(s) => s.sweep(&frequencies),
     }
     .map_err(|error| error.to_string())?;
     Ok((result, warnings))
 }
 
-/// The assembled system of whichever solve path was chosen.
-enum System {
+/// The assembled system of whichever solve path was chosen: the dense
+/// [`MeshSystem`] or the matrix-free [`IterativeSystem`], behind one
+/// dispatch for the sweep, the currents and the truncation warnings.
+///
+/// The CLI's run entry points and the Workbench both solve through it, so
+/// the two front ends take the same path for a problem and drive each path
+/// the same way. Built by [`assemble_system`].
+pub enum AssembledSystem {
+    /// The dense path: the full partial-inductance matrix.
     Dense(Box<MeshSystem>),
+    /// The iterative path: the matrix-free pFFT operator, solved by GMRES.
     Iterative(Box<IterativeSystem>),
 }
 
-impl System {
+impl AssembledSystem {
+    /// The solve path this is.
+    pub fn solver(&self) -> Solver {
+        match self {
+            Self::Dense(_) => Solver::Dense,
+            Self::Iterative(_) => Solver::Iterative,
+        }
+    }
+
+    /// The discretized filaments, segment by segment, in the order every
+    /// [`CurrentSolution`] of [`currents`](Self::currents) lists its rows.
+    pub fn filaments(&self) -> &[Filament] {
+        match self {
+            Self::Dense(s) => s.filaments(),
+            Self::Iterative(s) => s.filaments(),
+        }
+    }
+
     /// Coupling-truncation warnings; always empty for the iterative path.
-    fn warnings(&self) -> Vec<String> {
+    pub fn warnings(&self) -> Vec<String> {
         match self {
             Self::Dense(system) => system
                 .truncation_warnings()
@@ -192,7 +217,7 @@ impl System {
     /// per port, in port order); [`fasterhenry::unit_excitation`] for 1 A
     /// into port 1, the other ports open. With a reduction in hand, through
     /// it: no further factorization.
-    fn currents(
+    pub fn currents(
         &self,
         reduction: Option<&ModalReduction<'_>>,
         frequency: f64,
@@ -206,7 +231,10 @@ impl System {
         .map_err(|error| error.to_string())
     }
 
-    fn sweep_for_currents(
+    /// The sweep, and on the dense path the [`ModalReduction`] a sweep long
+    /// enough to amortize one prepared for it ([`MeshSystem::sweep_for_currents`]);
+    /// `None` on the iterative path, which has none.
+    pub fn sweep_for_currents(
         &self,
         frequencies: &[f64],
     ) -> Result<(SweepResult, Option<ModalReduction<'_>>), String> {
@@ -218,7 +246,14 @@ impl System {
     }
 }
 
-fn assemble_system(problem: &Problem, choice: SolverChoice) -> Result<System, String> {
+/// Assembles `problem` for the solve path `choice` resolves to ([`solver_for`]'s
+/// decision, carried out): the system behind every run entry point.
+///
+/// A problem whose conductivity model is already resolved into its geometry
+/// — [`materials::apply_conductivity`] does that — assembles exactly as the
+/// run entry points assemble it, so the Workbench, which reports the model
+/// first, solves the same system the CLI does.
+pub fn assemble_system(problem: &Problem, choice: SolverChoice) -> Result<AssembledSystem, String> {
     // The conductivity model, applied once for both paths: with the effective
     // σ in the geometry, the discretization, the resistances and the solve
     // all see the same conductor.
@@ -230,7 +265,7 @@ fn assemble_system(problem: &Problem, choice: SolverChoice) -> Result<System, St
             &problem.discretization,
             &IterativeParams::default(),
         )
-        .map(|system| System::Iterative(Box::new(system)))
+        .map(|system| AssembledSystem::Iterative(Box::new(system)))
     } else {
         MeshSystem::assemble_with_coupling(
             &geometry,
@@ -238,7 +273,7 @@ fn assemble_system(problem: &Problem, choice: SolverChoice) -> Result<System, St
             &problem.discretization,
             &problem.coupling,
         )
-        .map(|system| System::Dense(Box::new(system)))
+        .map(|system| AssembledSystem::Dense(Box::new(system)))
     }
     .map_err(|error| error.to_string())
 }
@@ -267,7 +302,7 @@ fn prepared(
     problem: &Problem,
     frequency_override: Option<Vec<f64>>,
     choice: SolverChoice,
-) -> Result<(Vec<f64>, System, Vec<String>), String> {
+) -> Result<(Vec<f64>, AssembledSystem, Vec<String>), String> {
     let frequencies = frequency_override.unwrap_or_else(|| problem.frequencies_hz.clone());
     if frequencies.is_empty() {
         return Err(
