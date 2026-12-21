@@ -244,7 +244,7 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
 
     warnings.extend(system.warnings());
     // One reduction serves the sweep and the currents of a long dense sweep.
-    let (sweep_result, reduction) = system.sweep_for_currents(&frequencies)?;
+    let (sweep_result, sweep_currents) = system.sweep_for_currents(&frequencies)?;
 
     let n_ports = problem.ports.len();
     let excitation: Vec<Complex<f64>> = match req.excitation {
@@ -275,7 +275,7 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
     let mut cli_currents_blocks = Vec::with_capacity(frequencies.len());
 
     for (k, &freq) in frequencies.iter().enumerate() {
-        let sol = system.currents(reduction.as_ref(), freq, &excitation)?;
+        let sol = sweep_currents.currents(freq, &excitation)?;
         if k == 0 {
             for (f_geom, f_cur) in raw_filaments.iter().zip(&sol.filaments) {
                 let s = f_geom.start();

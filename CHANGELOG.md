@@ -69,12 +69,11 @@ enforces this over every published document.
 - `fasterhenry_cli::AssembledSystem` and `fasterhenry_cli::assemble_system`
   are the one dispatch of the two solve paths once a problem is assembled
   (issue #516): `assemble_system` carries out `solver_for`'s decision, and
-  the system it returns answers `solver`, `filaments`, `warnings`,
-  `sweep_for_currents` and `currents` on the dense and the iterative path
-  alike. The CLI's run entry points always went through it privately; the
-  Workbench held a second copy of the same dispatch, which issue #509 had
-  to update in step with the CLI's. It now solves through the same type,
-  and its copy is gone. Neither front end's output changes.
+  the system it returns answers `solver`, `filaments` and `warnings` for
+  both paths. `sweep_for_currents` returns the sweep and a `SweepCurrents`
+  handle that solves currents on the same assembled system, reusing any
+  modal reduction the sweep prepared. The CLI and Workbench both use this
+  dispatch for their existing output formats.
 - `--excitation <PHASORS>` gives `--currents` any multi-port current
   excitation (issue #500): one peak phasor per port, in amperes and in port
   order, each a real literal (`1`, `-1`, `2.5e-3`), rectangular `0+1j` /

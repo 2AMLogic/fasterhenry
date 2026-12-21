@@ -193,7 +193,7 @@ impl AssembledSystem {
     }
 
     /// The discretized filaments, segment by segment, in the order every
-    /// [`CurrentSolution`] of [`currents`](Self::currents) lists its rows.
+    /// [`CurrentSolution`] from [`SweepCurrents::currents`] lists its rows.
     pub fn filaments(&self) -> &[Filament] {
         match self {
             Self::Dense(s) => s.filaments(),
@@ -213,34 +213,50 @@ impl AssembledSystem {
         }
     }
 
-    /// Currents for the given port-current excitation (one peak phasor
-    /// per port, in port order); [`fasterhenry::unit_excitation`] for 1 A
-    /// into port 1, the other ports open. With a reduction in hand, through
-    /// it: no further factorization.
-    pub fn currents(
-        &self,
-        reduction: Option<&ModalReduction<'_>>,
-        frequency: f64,
-        excitation: &[Complex<f64>],
-    ) -> Result<CurrentSolution, String> {
-        match (reduction, self) {
-            (Some(reduction), _) => reduction.currents(frequency, excitation),
-            (None, Self::Dense(system)) => system.currents(frequency, excitation),
-            (None, Self::Iterative(system)) => system.currents(frequency, excitation),
-        }
-        .map_err(|error| error.to_string())
-    }
-
-    /// The sweep, and on the dense path the [`ModalReduction`] a sweep long
-    /// enough to amortize one prepared for it ([`MeshSystem::sweep_for_currents`]);
-    /// `None` on the iterative path, which has none.
+    /// Sweeps the impedances and returns a handle for solving currents on
+    /// this system. A long dense sweep can prepare a [`ModalReduction`]
+    /// which the handle reuses for current solves.
     pub fn sweep_for_currents(
         &self,
         frequencies: &[f64],
-    ) -> Result<(SweepResult, Option<ModalReduction<'_>>), String> {
-        match self {
+    ) -> Result<(SweepResult, SweepCurrents<'_>), String> {
+        let (result, reduction) = match self {
             Self::Dense(s) => s.sweep_for_currents(frequencies),
             Self::Iterative(s) => s.sweep(frequencies).map(|result| (result, None)),
+        }
+        .map_err(|error| error.to_string())?;
+        Ok((
+            result,
+            SweepCurrents {
+                system: self,
+                reduction,
+            },
+        ))
+    }
+}
+
+/// Current solves for the system borrowed by [`AssembledSystem::sweep_for_currents`].
+/// The handle keeps any modal reduction paired with the system that prepared it.
+pub struct SweepCurrents<'a> {
+    system: &'a AssembledSystem,
+    reduction: Option<ModalReduction<'a>>,
+}
+
+impl SweepCurrents<'_> {
+    /// Currents at `frequency` hertz for the given port-current excitation
+    /// (one peak phasor per port, in port order). Use
+    /// [`fasterhenry::unit_excitation`] for 1 A into port 1 with the other
+    /// ports open. Reuses the sweep's reduction when available, with the
+    /// dense solver's direct fallback.
+    pub fn currents(
+        &self,
+        frequency: f64,
+        excitation: &[Complex<f64>],
+    ) -> Result<CurrentSolution, String> {
+        match (&self.reduction, self.system) {
+            (Some(reduction), _) => reduction.currents(frequency, excitation),
+            (None, AssembledSystem::Dense(system)) => system.currents(frequency, excitation),
+            (None, AssembledSystem::Iterative(system)) => system.currents(frequency, excitation),
         }
         .map_err(|error| error.to_string())
     }
@@ -378,12 +394,12 @@ pub fn run_with_currents_excitation(
         None => fasterhenry::unit_excitation(ports),
     };
     let (frequencies, system, warnings) = prepared(problem, frequency_override, choice)?;
-    let (result, reduction) = system.sweep_for_currents(&frequencies)?;
+    let (result, sweep_currents) = system.sweep_for_currents(&frequencies)?;
     let io = |error: std::io::Error| format!("cannot write currents CSV: {error}");
     writeln!(csv, "{CURRENTS_CSV_HEADER}").map_err(io)?;
     let mut blocks = Vec::with_capacity(frequencies.len());
     for &frequency in &frequencies {
-        let solution = system.currents(reduction.as_ref(), frequency, &excitation)?;
+        let solution = sweep_currents.currents(frequency, &excitation)?;
         for f in &solution.filaments {
             writeln!(
                 csv,
@@ -544,6 +560,33 @@ Ev Nt Nb w=0.2 h=0.2
         let fixture =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/twobar.inp");
         crate::read_inputs(&fixture).unwrap()
+    }
+
+    #[test]
+    fn sweep_currents_stay_with_their_assembled_mesh() {
+        use crate::{assemble_system, SolverChoice};
+        use fasterhenry::{unit_excitation, Discretization, MODAL_CROSSOVER_FREQUENCIES};
+
+        let mut problem = twobar();
+        let fine = assemble_system(&problem, SolverChoice::Dense).unwrap();
+        let frequencies: Vec<f64> = (1..=MODAL_CROSSOVER_FREQUENCIES)
+            .map(|step| step as f64 * 1e6)
+            .collect();
+        let (_, fine_currents) = fine.sweep_for_currents(&frequencies).unwrap();
+        assert!(fine_currents.reduction.is_some());
+
+        problem.discretization = Discretization::uniform(1, 2);
+        let excitation = unit_excitation(problem.ports.len());
+        for choice in [SolverChoice::Dense, SolverChoice::Iterative] {
+            let coarse = assemble_system(&problem, choice).unwrap();
+            let (_, coarse_currents) = coarse.sweep_for_currents(&frequencies).unwrap();
+            for (sweep_currents, expected_count) in [(&fine_currents, 12), (&coarse_currents, 4)] {
+                let solution = sweep_currents
+                    .currents(frequencies[0], &excitation)
+                    .unwrap();
+                assert_eq!(solution.filaments.len(), expected_count, "{choice:?}");
+            }
+        }
     }
 
     /// `½ Re(Iᴴ Z I)` from the sweep's own impedance matrix at frequency
