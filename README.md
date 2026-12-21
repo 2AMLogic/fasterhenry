@@ -35,7 +35,8 @@ to sit inside a design loop.
 What exists today: a filament model with uniform, surface-graded and
 skin-depth-graded subdivision; partial self/mutual inductance kernels;
 ground planes with holes and graded contact regions; coupling truncation;
-mesh assembly with a dense complex solve over a frequency sweep; and a
+mesh assembly with a dense complex solve and a reusable modal reduction
+for long frequency sweeps; and a
 matrix-free precorrected-FFT operator with a GMRES solve for large problems,
 which the CLI switches to automatically above 10 000 filaments.
 The physics is cross-checked against independent references — PyPEEC and
