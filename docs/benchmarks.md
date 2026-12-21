@@ -268,6 +268,157 @@ are the two curves, and the inflection is the ~3 000-filament crossover
 (with the default handover at 10 000 marked separately). Drawing it is
 #27's own scope; the numbers it needed are here.
 
+## Multi-frequency sweeps: repeated LU against the modal reduction
+
+The sections above time the dense path's solve at *one* frequency. A
+sweep of `N_f` frequencies used to repeat that solve — a complex LU of
+`Z_ee(ω)` — `N_f` times, although `R_ee` and `L_ee` are real and fixed and
+only `ω` changes. Issue #509 adds the alternative the dense path now takes
+on a long sweep: reduce the pencil `(R_ee, L_ee)` once, for real
+(`R_ee = C Cᵀ`, `C⁻¹ L_ee C⁻ᵀ = Q Λ Qᵀ`; `fasterhenry::MeshSystem::reduce`),
+then evaluate `Z(ω) = Z_pp(ω) − Σᵢ (uᵢ + jω wᵢ)ᵀ(uᵢ + jω wᵢ)/(1 + jω λᵢ)` at
+`O(m · p²)` per frequency. Both paths first split the internal loops into
+their connected blocks (the `x`- and `y`-directed bundle loops of a
+Manhattan geometry do not couple) and factor or reduce each block on its
+own, `O(Σ m_b³)` instead of `O((Σ m_b)³)`; the direct LU of a block
+diagonal `Z_ee` gives the blockwise result bit for bit, so that split
+costs the old path nothing but time. This section is the measurement behind
+`fasterhenry::MODAL_CROSSOVER_FREQUENCIES`, the `N_f` from which
+`MeshSystem::sweep` (and `fasterhenry run --currents`, which evaluates the
+impedances and the currents through one reduction) prepares it.
+
+- **Measured**: 2026-12-21, `fasterhenry/benches/solve.rs` (`solve_sweep`
+  group's one-iteration report) on `main` plus #509, `--release` bench
+  profile, rustc 1.100.0.
+- **Hardware**: Intel Xeon Platinum 8488C, 8 cores / 16 threads, a shared
+  host under load (1-minute load average 7–10 during the run); rayon on all
+  16 threads, and again with the pool capped at 8 and 4 (below). The direct
+  arm's LU is parallel over the pool, the modal preparation single-threaded
+  per block (two blocks here), so the crossover depends on the thread count.
+- **Fixture**: the serpentine of `benches/support.rs` at the 2 × 2
+  cross-section subdivision — 504, 1 008, 1 500 and 2 508 internal loops
+  (`counts().internal_meshes`; 672–3 336 filaments) — swept over `N_f`
+  nonzero frequencies log-spaced from 1 kHz to 1 THz, assembly excluded.
+- **Timed**: `MeshSystem::sweep_direct` (a complex LU per frequency, per
+  block) against `MeshSystem::reduce()` followed by its `sweep` — the
+  reduction *prepared afresh in every iteration*, since that is what
+  `MeshSystem::sweep` does — under the same scheduling and memory budget.
+  Each cell is the better of three runs; the criterion group
+  (`FASTERHENRY_BENCH_SWEEP=1 cargo bench -p fasterhenry --bench solve --
+  solve_sweep`) samples the same cells and reads about 10–20 % higher,
+  as means over minima do on a loaded host.
+
+```sh
+FASTERHENRY_BENCH_SWEEP=1 cargo bench -p fasterhenry --bench solve -- __report_only__
+```
+
+| loops | N_f | direct (LU × N_f) | modal (reduce + evaluate) | speedup |
+|---|---|---|---|---|
+| 504 | 1 | 3.4 ms | 17.4 ms | 0.19 |
+| 504 | 4 | 7.0 ms | 16.7 ms | 0.42 |
+| 504 | 20 | 30.2 ms | 16.7 ms | **1.80** |
+| 504 | 50 | 73.2 ms | 16.3 ms | **4.49** |
+| 1 008 | 1 | 17.5 ms | 111.9 ms | 0.16 |
+| 1 008 | 4 | 46.0 ms | 105.8 ms | 0.44 |
+| 1 008 | 20 | 216.4 ms | 107.8 ms | **2.01** |
+| 1 008 | 50 | 527.6 ms | 121.1 ms | **4.36** |
+| 1 500 | 1 | 46.6 ms | 381.4 ms | 0.12 |
+| 1 500 | 4 | 147.8 ms | 363.4 ms | 0.41 |
+| 1 500 | 20 | 689.8 ms | 355.1 ms | **1.94** |
+| 1 500 | 50 | 1.742 s | 359.7 ms | **4.84** |
+| 2 508 | 1 | 190.6 ms | 1.675 s | 0.11 |
+| 2 508 | 4 | 634.6 ms | 1.666 s | 0.38 |
+| 2 508 | 20 | 3.097 s | 1.694 s | **1.83** |
+| 2 508 | 50 | 7.681 s | 2.030 s | **3.78** |
+
+Reading it honestly:
+
+- **The modal time is one reduction** plus an evaluation too small to see
+  (16.7 ms at `N_f = 4` and 16.3 ms at `N_f = 50`, 504 loops); the direct
+  time is `N_f` LUs once the sweep runs out of frequencies to solve at once
+  (ten at a time here, so 50 costs 2.5× what 20 does at every size), and
+  flatter below that — `N_f = 4` costs 2.1–2.4 LUs. The two cross where the
+  direct time reaches the reduction.
+- **The crossover is at `N_f ≈ 10` at every size on this host**: the
+  reduction costs 5.1, 6.4, 8.2 and 8.8 single LUs at 504–2 508 loops (the
+  LU gets more out of the 16 threads as it grows; the reduction does not),
+  and the `N_f = 4` and `N_f = 20` rows bracket the crossing at 9.6–10.7 by
+  linear interpolation. At `N_f = 4` the modal path is still 2.4–2.6× slower;
+  at `N_f = 20` it is 1.8–2.0× faster; at `N_f = 50`, 3.8–4.8× faster. A
+  deck sweeping six decades at `ndec=10` is 61 points.
+- **The reduction is the eigensolve.** Per block, of the 1.7 s at 2 508
+  loops, the Cholesky factorization, the two triangular solves that form the
+  pencil and the port projections are under a quarter; `nalgebra`'s
+  symmetric eigensolver — unblocked tridiagonalization, implicit QR with
+  eigenvector accumulation, single-threaded — is the rest. It is the same
+  `O(m³)` as one LU with a larger constant and none of the parallelism,
+  which is why the crossover sits where it does and why it moves with the
+  thread count rather than with `m`.
+- **The automatic threshold is 16**, `MODAL_CROSSOVER_FREQUENCIES`: the
+  measured 10 rounded up to leave margin for hosts with more threads than
+  this one (the crossover rises with the thread count), and so that every
+  sweep length it admits is faster on the modal path at every thread count
+  measured — at `N_f = 16`, 1.8× at 16 threads, 2.5× at 4. Below it, `N_f`
+  factorizations are the faster choice on such a host. The threshold is a
+  constant on purpose: the thread count is not an input to the choice, so a
+  sweep's result does not depend on it, the two paths rounding differently.
+
+The same report with rayon's pool capped, on the same host:
+
+| threads | reduction, in single LUs (504 → 2 508 loops) | crossover `N_f` | modal at `N_f = 4` | modal at `N_f = 20` |
+|---|---|---|---|---|
+| 16 | 5.1 → 8.8 | ≈ 10 | 0.38–0.42× | 1.8–2.0× |
+| 8 | 5.1 → 6.0 | ≈ 9–11 | 0.35–0.50× | 1.8–3.0× |
+| 4 | 3.5 → 6.3 | ≈ 6 | 0.58–0.82× | 3.0–3.3× |
+
+The LU gains little from the pool beyond eight threads at these sizes, and
+the sweep's own parallelism across frequencies (ten at a time under the
+memory budget) flattens the direct time below `N_f ≈ 10`, which is why the
+reduction costs 4–9 single LUs but the paths cross near 10.
+
+### Accuracy of the reduction
+
+The reduction reproduces the direct path to rounding, and the direct path
+stays the reference and the fallback (`MeshSystem::impedance`,
+`sweep_direct`): a sweep takes the modal path only when the reduction is
+accepted — positive-definite `R_ee`, a converged eigensolve with no
+significantly negative eigenvalue, all finite — and falls back on a
+frequency at which the reduction evaluates to a non-finite value. Relative
+Frobenius error `‖Z_modal − Z_direct‖_F / ‖Z_direct‖_F`, worst over
+DC-adjacent (1 mHz) through 1 THz (`fasterhenry/tests/solve.rs`,
+`tests/currents.rs`, `tests/plane_validation.rs`):
+
+| fixture | internal loops | blocks | worst error |
+|---|---|---|---|
+| single-port bar, 5 × 3 uniform | 14 | 1 | 3.5e-16 |
+| three-port coupled structure (bundles, bend, ring, floating bar) | 34 | 1 | 2.3e-15 |
+| bar, 6 × 4 graded (ratio 2) | 23 | 1 | 1.8e-14 |
+| bar, skin-depth graded at 1 GHz | 161 | 1 | 7.5e-12 |
+| trace beside a floating, finely cut ring | 26 | 1 | 1.4e-15 |
+| serpentine (Manhattan) | 72 | 2 | 1.7e-15 |
+| trace over a ground plane (`plane_validation.rs`) | 97 | 1 | 3.0e-15 |
+
+Filament currents, segment currents and dissipated power agree to the same
+`1e-11` (worst 4e-14) under unit and nontrivial complex multiport
+excitation. Two quantities are bounded at `1e-9` instead, on either path:
+the input power `½ Re(Iᴴ V)` under a complex excitation at 1 THz, which is a
+difference of terms `|I| |V|` (4e4 V cancelling to 3 mV on the bar), and the
+power-balance residual that follows from it. The blockwise direct solve is
+the monolithic LU bit for bit (the elimination never mixes blocks), the
+blockwise and the monolithic modal reductions of the same system agree to
+3.5e-15, and both paths match the independent textbook solve of the mesh
+equations to 3e-15 on the two-block serpentine.
+
+The one place the reduction needed care is the DC limit. For a bundle of
+thin filaments the port loop's resistance exceeds the bundle's by four
+orders of magnitude or more (the skin-depth-graded bar: 232 Ω against
+4.9 mΩ), and a modal sum of DC terms as large as the larger of the two
+rounds at its level — `1e-10` relative on that fixture, where the direct LU
+rounds at the level of the result. The reduction therefore evaluates the
+Schur complement as *its DC value, taken from the direct LU, plus the change
+since*, a sum of terms that vanish with `ω`; that brought the fixture from
+8.1e-11 to 7.5e-12, the error of its 1 MHz point.
+
 ## FastHenry example corpus (#74)
 
 Every `.inp` deck shipped in the `examples/` directory of the public

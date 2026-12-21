@@ -20,6 +20,44 @@ enforces this over every published document.
 
 ### Added
 
+- **Faster multi-frequency dense sweeps** through a modal reduction of the
+  internal-loop system (issue #509). `fasterhenry::MeshSystem::sweep`
+  now reduces the real, frequency-independent pencil `(R_ee, L_ee)` once —
+  `R_ee = C Cᵀ`, `C⁻¹ L_ee C⁻ᵀ = Q Λ Qᵀ`, the symmetric-definite reduction
+  of Golub & Van Loan — and evaluates every frequency from it at
+  `O(m · p²)`, where it used to factorize the complex `Z_ee(ω)` at each one
+  (`O(m³)` per frequency). It does so from
+  `fasterhenry::MODAL_CROSSOVER_FREQUENCIES` (16) nonzero frequencies on,
+  where the one reduction costs less than that many factorizations
+  (measured in [`docs/benchmarks.md`](https://github.com/2AMLogic/fasterhenry/blob/main/docs/benchmarks.md):
+  1.8–2.0× at 20 frequencies and 3.8–4.8× at 50 on 500–2 500 internal
+  loops); below that, at zero frequency, and whenever the reduction is
+  rejected (an indefinite `R_ee`, an eigensolve out of iterations, a
+  significantly negative eigenvalue, a non-finite value) the direct path
+  runs as before and remains the reference. `Z(ω)` and `--currents` agree
+  with the direct path to `1e-11` or better on the crate's fixtures, from
+  1 mHz to 1 THz.
+- `fasterhenry::MeshSystem::reduce` and
+  `fasterhenry::MeshSystem::reduce_for` prepare that reduction explicitly
+  as a `fasterhenry::ModalReduction`, with `impedance`, `currents` and
+  `sweep`; `reduce_for` applies the sweep's own rule, so a front end that
+  sweeps and then asks for currents prepares it once and evaluates both
+  through it — which `fasterhenry run --currents` and the Workbench's
+  export now do (one reduction in place of a complex LU per frequency for
+  the sweep and another per frequency for the currents). The reduction
+  borrows the system and holds the back-transform to internal loop
+  currents (`8 m_b²` bytes per block); drop it to free them.
+  `fasterhenry::MeshSystem::sweep_direct` is the direct sweep at any
+  length, the reference the modal sweep is measured and checked against.
+- **Connected blocks**: assembly partitions the internal loops into the
+  connected components of their coupling graph — orthogonal segments do not
+  couple, so a Manhattan geometry splits into its `x`- and `y`-directed
+  loops, and a `.couples` truncation can split further
+  (`fasterhenry::MeshSystem::internal_loop_components`). Both paths factor
+  or reduce each block on its own, `O(Σ m_b³)` instead of `O((Σ m_b)³)`,
+  with the same result to rounding (the direct LU, bit for bit). An entry
+  counts as a coupling only if it is nonzero.
+
 - `fasterhenry_cli::currents_frequency_summary` and
   `fasterhenry_cli::currents_block` build the `currents` JSON block (issue
   #505): the first is one solved frequency's summary (frequency, power
