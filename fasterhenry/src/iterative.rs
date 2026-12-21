@@ -386,7 +386,7 @@ impl IterativeSystem {
             bytes_per_solve,
             self.operator_seconds,
             self.assembly_seconds,
-            |frequency| self.impedance(frequency),
+            || |frequency| self.impedance(frequency),
         )
     }
 

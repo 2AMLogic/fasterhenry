@@ -276,3 +276,134 @@ fn bad_inputs_are_rejected() {
     rejects_bad_inputs(|frequency, excitation| dense.currents(frequency, excitation));
     rejects_bad_inputs(|frequency, excitation| iter.currents(frequency, excitation));
 }
+
+// ---------------------------------------------------------------------------
+// Currents through the modal reduction (#509)
+// ---------------------------------------------------------------------------
+
+/// The coupled three-port structure of `tests/solve.rs`.
+#[allow(dead_code)]
+mod common;
+
+/// Relative error accepted between the modal and the direct path.
+const MODAL_TOLERANCE: f64 = 1e-11;
+
+/// Relative norm of `a − b` over the filament currents, scaled by the
+/// largest reference current.
+fn current_error(a: &CurrentSolution, b: &CurrentSolution) -> f64 {
+    (a.filaments
+        .iter()
+        .zip(&b.filaments)
+        .map(|(x, y)| (x.current - y.current).norm())
+        .map(|d| d * d)
+        .sum::<f64>()
+        / b.filaments
+            .iter()
+            .map(|f| f.current.norm_sqr())
+            .sum::<f64>())
+    .sqrt()
+}
+
+/// One port-current phasor per port, the `k`-th `k + 1 + (k + 1)j` scaled by
+/// the port count: nontrivial, complex, different in every port.
+fn quadrature(ports: usize) -> Vec<C64> {
+    (0..ports)
+        .map(|k| C64::new(k as f64 + 1.0, -((k as f64 + 1.0) / ports as f64)))
+        .collect()
+}
+
+fn assert_modal_currents_match(what: &str, system: &MeshSystem, ports: usize, frequencies: &[f64]) {
+    let reduced = system.reduce().expect(what);
+    let mut worst = 0.0f64;
+    for excitation in [unit_excitation(ports), quadrature(ports)] {
+        for &frequency in frequencies {
+            let direct = system.currents(frequency, &excitation).unwrap();
+            let modal = reduced.currents(frequency, &excitation).unwrap();
+            let error = current_error(&modal, &direct);
+            worst = worst.max(error);
+            assert!(
+                error <= MODAL_TOLERANCE,
+                "{what}, {frequency:e} Hz: filament currents {error:e}"
+            );
+            assert_eq!(modal.excitation, direct.excitation);
+            for (a, b) in modal.segments.iter().zip(&direct.segments) {
+                let scale = direct
+                    .segments
+                    .iter()
+                    .map(|s| s.current.norm_sqr())
+                    .sum::<f64>()
+                    .sqrt();
+                assert!(
+                    (a.current - b.current).norm() <= MODAL_TOLERANCE * scale,
+                    "{what}, {frequency:e} Hz: segment currents"
+                );
+            }
+            // Power, against nonzero references; and the power balance holds
+            // on the modal solution as on the direct one. The dissipated
+            // power is a sum of squares and holds to the tolerance; the input
+            // power `½ Re(Iᴴ V)` is, for a complex excitation, a difference
+            // of terms as large as `|I| |V|` — at 1 THz on the bar, 4e4 V
+            // cancelling to 3 mV — and both paths round it at their level:
+            // 1e-9, the tolerance the direct path's own power check holds.
+            let (a, b) = (modal.power_balance, direct.power_balance);
+            if b.dissipated_w > 0.0 {
+                assert!(
+                    (a.dissipated_w - b.dissipated_w).abs() <= MODAL_TOLERANCE * b.dissipated_w,
+                    "{what}, {frequency:e} Hz: dissipated {a_dissipated:e} vs {reference:e}",
+                    a_dissipated = a.dissipated_w,
+                    reference = b.dissipated_w
+                );
+            }
+            if b.input_w.abs() > 0.0 {
+                assert!(
+                    (a.input_w - b.input_w).abs() <= 1e-9 * b.input_w.abs(),
+                    "{what}, {frequency:e} Hz: input {a_input:e} vs {reference:e}",
+                    a_input = a.input_w,
+                    reference = b.input_w
+                );
+            }
+            // The power balance holds to the direct path's own 1e-9 bound;
+            // where the direct path itself exceeds it (1 THz with a complex
+            // excitation: the input power of either path rounds at the level
+            // of the cancelled terms) the modal residual is within 2x of it.
+            let residual = a.relative_residual;
+            assert!(
+                residual < 1e-9 || residual <= 2.0 * b.relative_residual,
+                "{what}, {frequency:e} Hz: {residual:e} vs {direct_res:e}",
+                direct_res = b.relative_residual
+            );
+        }
+    }
+    println!("{what}: worst filament-current error {worst:e}");
+}
+
+#[test]
+fn modal_currents_match_the_direct_path() {
+    let frequencies = [0.0, 1e-3, 1e5, 1e8, 1e9, 1e12];
+    {
+        let (g, ports) = bar(10e-3, 1e-3, 35e-6);
+        let sys = MeshSystem::assemble(&g, &ports, &Discretization::uniform(5, 3)).unwrap();
+        assert_modal_currents_match("bar", &sys, 1, &frequencies);
+    }
+    {
+        let (g, ports) = ring();
+        let sys = MeshSystem::assemble(&g, &ports, &Discretization::uniform(3, 2)).unwrap();
+        assert_modal_currents_match("ring", &sys, 1, &frequencies);
+    }
+    {
+        // Three ports on coupled conductors: a nontrivial complex multiport
+        // excitation drives every port at once.
+        let (g, ports, d) = common::coupled_structure();
+        let sys = MeshSystem::assemble(&g, &ports, &d).unwrap();
+        assert_modal_currents_match("coupled structure", &sys, ports.len(), &frequencies);
+    }
+}
+
+#[test]
+fn modal_currents_reject_bad_inputs_like_the_direct_path() {
+    let (g, ports) = bar(1e-3, 1e-4, 1e-4);
+    let d = Discretization::uniform(2, 2);
+    let system = MeshSystem::assemble(&g, &ports, &d).unwrap();
+    let reduced = system.reduce().unwrap();
+    rejects_bad_inputs(|frequency, excitation| reduced.currents(frequency, excitation));
+}

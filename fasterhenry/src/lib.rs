@@ -31,6 +31,12 @@
 //! the default up to [`DENSE_PATH_MAX_FILAMENTS`] filaments, which is what
 //! [`SolverChoice::Auto`] — the front end's default — switches on.
 //!
+//! A dense sweep of many frequencies does not pay that LU once per
+//! frequency: from [`MODAL_CROSSOVER_FREQUENCIES`] on,
+//! [`MeshSystem::sweep`] reduces the real, frequency-independent pair
+//! `(R_ee, L_ee)` once ([`MeshSystem::reduce`], a [`ModalReduction`]) and
+//! evaluates each frequency from it, to the direct path's rounding.
+//!
 //! # Examples
 //!
 //! Two runnable programs live in the repository, outside the published crate:
@@ -111,7 +117,8 @@ pub use pfft::{GridSpacing, PfftError, PfftOperator, PfftParams, PfftStats};
 pub use result::{Counts, Provenance, SweepResult, Timing};
 pub use solve::{
     filament_resistance, skin_depth, solve, AxisGrading, Discretization, Grading, MeshSystem,
-    SkinDepthGrading, SolveError, Solver, SolverChoice, Subdivision, DENSE_PATH_MAX_FILAMENTS,
+    ModalReduction, SkinDepthGrading, SolveError, Solver, SolverChoice, Subdivision,
+    DENSE_PATH_MAX_FILAMENTS, MODAL_CROSSOVER_FREQUENCIES,
 };
 
 /// Crate version, for CLI `--version` and JSON output provenance.

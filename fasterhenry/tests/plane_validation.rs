@@ -1024,3 +1024,39 @@ fn slot_convergence_probe() {
         println!("{nx}x{ny}: dL = {:.6} nH", dl * 1e9);
     }
 }
+
+/// The modal reduction of a multi-frequency sweep (#509) on the trace-over-
+/// plane fixture, against the direct path at every frequency from DC-adjacent
+/// to 1 THz: the plane's mesh of conductor loops is one coupled block, and the
+/// reduction must reproduce the direct Schur complement to rounding on it.
+#[test]
+fn modal_sweep_matches_the_direct_path_over_a_ground_plane() {
+    use fasterhenry::MeshSystem;
+    const TOLERANCE: f64 = 1e-11;
+    let (geometry, ports, discretization) = trace_over_plane(20, 6);
+    let system = MeshSystem::assemble(&geometry, &ports, &discretization).unwrap();
+    assert!(system.counts().internal_meshes > 1);
+    println!(
+        "trace over plane: {} internal loops in {} blocks, {} filaments",
+        system.counts().internal_meshes,
+        system.internal_loop_components(),
+        system.counts().filaments
+    );
+    let reduced = system.reduce().expect("the plane's loops reduce");
+    for frequency in [0.0, 1e-3, 1e3, 1e6, 1e9, 1e12] {
+        let direct = system.impedance(frequency).unwrap();
+        let modal = reduced.impedance(frequency).unwrap();
+        let difference = (&modal - &direct).norm() / direct.norm();
+        println!("plane at {frequency:e} Hz: {difference:e}");
+        if frequency == 0.0 {
+            assert_eq!(modal, direct);
+            assert_eq!(modal[(0, 0)].im, 0.0);
+        } else {
+            assert!(difference <= TOLERANCE, "{frequency:e} Hz: {difference:e}");
+        }
+    }
+    let frequencies = [1e3, 0.0, 1e9, 1e12, 1e6, 1e3];
+    let result = system.reduce().unwrap().sweep(&frequencies).unwrap();
+    assert_eq!(result.frequencies_hz, frequencies);
+    assert_eq!(result.impedance_ohm[0], result.impedance_ohm[5]);
+}
