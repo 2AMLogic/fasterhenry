@@ -25,8 +25,8 @@ use std::path::Path;
 
 use fasterhenry::geometry::Geometry;
 use fasterhenry::{
-    CurrentSolution, IterativeParams, IterativeSystem, MeshSystem, Solver, SolverChoice,
-    SweepResult,
+    CurrentSolution, IterativeParams, IterativeSystem, MeshSystem, ModalReduction, Solver,
+    SolverChoice, SweepResult,
 };
 use num_complex::Complex;
 
@@ -161,7 +161,7 @@ pub fn run_reporting_with(
     choice: SolverChoice,
 ) -> Result<(SweepResult, Vec<String>), String> {
     let (frequencies, system, warnings) = prepared(problem, frequency_override, choice)?;
-    let result = system.sweep(&frequencies)?;
+    let result = system.sweep(None, &frequencies)?;
     Ok((result, warnings))
 }
 
@@ -184,27 +184,47 @@ impl System {
         }
     }
 
-    fn sweep(&self, frequencies: &[f64]) -> Result<SweepResult, String> {
-        match self {
-            Self::Dense(system) => system.sweep(frequencies),
-            Self::Iterative(system) => system.sweep(frequencies),
+    /// With a reduction in hand, the sweep evaluates through it (it has
+    /// already been prepared); otherwise each path sweeps its own way.
+    fn sweep(
+        &self,
+        reduction: Option<&ModalReduction<'_>>,
+        frequencies: &[f64],
+    ) -> Result<SweepResult, String> {
+        match (reduction, self) {
+            (Some(reduction), _) => reduction.sweep(frequencies),
+            (None, Self::Dense(system)) => system.sweep(frequencies),
+            (None, Self::Iterative(system)) => system.sweep(frequencies),
         }
         .map_err(|error| error.to_string())
     }
 
     /// Currents for the given port-current excitation (one peak phasor
     /// per port, in port order); [`fasterhenry::unit_excitation`] for 1 A
-    /// into port 1, the other ports open.
+    /// into port 1, the other ports open. With a reduction in hand, through
+    /// it: no further factorization.
     fn currents(
         &self,
+        reduction: Option<&ModalReduction<'_>>,
         frequency: f64,
         excitation: &[Complex<f64>],
     ) -> Result<CurrentSolution, String> {
-        match self {
-            Self::Dense(system) => system.currents(frequency, excitation),
-            Self::Iterative(system) => system.currents(frequency, excitation),
+        match (reduction, self) {
+            (Some(reduction), _) => reduction.currents(frequency, excitation),
+            (None, Self::Dense(system)) => system.currents(frequency, excitation),
+            (None, Self::Iterative(system)) => system.currents(frequency, excitation),
         }
         .map_err(|error| error.to_string())
+    }
+
+    /// The modal reduction a dense sweep of `frequencies` prepares
+    /// ([`MeshSystem::reduce_for`]); `None` on the iterative path and for a
+    /// sweep too short to amortize it.
+    fn reduce_for(&self, frequencies: &[f64]) -> Option<ModalReduction<'_>> {
+        match self {
+            Self::Dense(system) => system.reduce_for(frequencies),
+            Self::Iterative(_) => None,
+        }
     }
 }
 
@@ -310,6 +330,13 @@ pub fn run_with_currents(
 /// per port, a named error otherwise — so a refused one leaves `csv`
 /// untouched. The sweep and the warnings do not depend on the excitation;
 /// only the CSV and the `currents` block do.
+///
+/// On the dense path a sweep long enough to amortize it
+/// ([`fasterhenry::MODAL_CROSSOVER_FREQUENCIES`] nonzero frequencies) is
+/// prepared once, as a [`fasterhenry::ModalReduction`], and both the
+/// impedances and the currents are evaluated through it: one real reduction
+/// of the internal-loop system in place of a complex LU per frequency for
+/// the sweep and another per frequency for the currents.
 pub fn run_with_currents_excitation(
     problem: &Problem,
     frequency_override: Option<Vec<f64>>,
@@ -326,12 +353,13 @@ pub fn run_with_currents_excitation(
         None => fasterhenry::unit_excitation(ports),
     };
     let (frequencies, system, warnings) = prepared(problem, frequency_override, choice)?;
-    let result = system.sweep(&frequencies)?;
+    let reduction = system.reduce_for(&frequencies);
+    let result = system.sweep(reduction.as_ref(), &frequencies)?;
     let io = |error: std::io::Error| format!("cannot write currents CSV: {error}");
     writeln!(csv, "{CURRENTS_CSV_HEADER}").map_err(io)?;
     let mut blocks = Vec::with_capacity(frequencies.len());
     for &frequency in &frequencies {
-        let solution = system.currents(frequency, &excitation)?;
+        let solution = system.currents(reduction.as_ref(), frequency, &excitation)?;
         for f in &solution.filaments {
             writeln!(
                 csv,
@@ -563,6 +591,83 @@ Ev Nt Nb w=0.2 h=0.2
                     assert!(
                         balance["relative_residual"].as_f64().unwrap() < 1e-9,
                         "{choice:?}: {excitation:?}: {balance}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A dense `--currents` sweep long enough to amortize the modal
+    /// reduction (issue #509) prepares it once for the impedances and the
+    /// currents, and both agree with the direct per-frequency solves: the
+    /// sweep to `1e-11`, every CSV row's current likewise, and the power
+    /// balance holds. A short sweep keeps the direct path bit for bit.
+    #[test]
+    fn a_long_dense_currents_sweep_goes_through_the_modal_reduction() {
+        use crate::{run_with_currents_excitation, SolverChoice};
+        use fasterhenry::{MeshSystem, MODAL_CROSSOVER_FREQUENCIES};
+        let problem = twobar();
+        let direct = MeshSystem::assemble_with_coupling(
+            &problem.geometry,
+            &problem.ports,
+            &problem.discretization,
+            &problem.coupling,
+        )
+        .unwrap();
+        assert_eq!(direct.counts().internal_meshes, 10);
+        let long: Vec<f64> = (0..MODAL_CROSSOVER_FREQUENCIES + 4)
+            .map(|k| 10f64.powi(k as i32 / 2) * if k % 2 == 1 { 3.0 } else { 1.0 })
+            .collect();
+        let short = [1e6, 1e9];
+        for frequencies in [&long[..], &short[..]] {
+            let mut csv = Vec::new();
+            let (result, _, block) = run_with_currents_excitation(
+                &problem,
+                Some(frequencies.to_vec()),
+                SolverChoice::Dense,
+                Some(&[Complex::new(1.0, 0.0), Complex::new(0.0, 0.5)]),
+                &mut csv,
+            )
+            .unwrap();
+            assert_eq!(result.frequencies_hz, frequencies);
+            assert!(direct.reduce_for(frequencies).is_some() == (frequencies.len() == long.len()));
+            let excitation = [Complex::new(1.0, 0.0), Complex::new(0.0, 0.5)];
+            for (index, &frequency) in frequencies.iter().enumerate() {
+                let z = &result.impedance_ohm[index];
+                let reference = direct.impedance(frequency).unwrap();
+                if frequencies.len() == short.len() {
+                    assert_eq!(z, &reference, "{frequency:e} Hz: the direct path");
+                } else {
+                    let error = (z - &reference).norm() / reference.norm();
+                    assert!(error <= 1e-11, "{frequency:e} Hz: {error:e}");
+                }
+                let solution = direct.currents(frequency, &excitation).unwrap();
+                let balance = &block["by_frequency"][index]["power_balance"];
+                assert!(
+                    (balance["dissipated_w"].as_f64().unwrap()
+                        - solution.power_balance.dissipated_w)
+                        .abs()
+                        <= 1e-9 * solution.power_balance.dissipated_w
+                );
+                assert!(balance["relative_residual"].as_f64().unwrap() < 1e-9);
+            }
+            // Every CSV row carries its filament's current from the same solve.
+            let text = String::from_utf8(csv).unwrap();
+            let rows: Vec<&str> = text.lines().skip(1).collect();
+            assert_eq!(rows.len(), frequencies.len() * direct.filaments().len());
+            for (rows, &frequency) in rows.chunks(direct.filaments().len()).zip(frequencies) {
+                let solution = direct.currents(frequency, &excitation).unwrap();
+                for row in rows {
+                    let columns: Vec<&str> = row.split(',').collect();
+                    assert_eq!(columns[0].parse::<f64>().unwrap(), frequency);
+                    let filament = &solution.filaments[columns[1].parse::<usize>().unwrap()];
+                    let current = Complex::new(
+                        columns[7].parse::<f64>().unwrap(),
+                        columns[8].parse::<f64>().unwrap(),
+                    );
+                    assert!(
+                        (current - filament.current).norm() <= 1e-11 * filament.current.norm(),
+                        "{row}"
                     );
                 }
             }

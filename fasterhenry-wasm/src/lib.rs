@@ -14,7 +14,8 @@ use std::time::Instant;
 
 use fasterhenry::{
     unit_excitation, ConductorPeak, Counts, CurrentSolution, Filament, IterativeParams,
-    IterativeSystem, MeshSystem, Port, PowerBalance, Solver, SolverChoice, SweepResult, VERSION,
+    IterativeSystem, MeshSystem, ModalReduction, Port, PowerBalance, Solver, SolverChoice,
+    SweepResult, VERSION,
 };
 use fasterhenry_cli::inp::{self, ParseOptions};
 use fasterhenry_cli::materials::{self, Conductivity, ConductivityReport};
@@ -192,22 +193,41 @@ impl Assembled {
         }
     }
 
-    fn sweep(&self, frequencies: &[f64]) -> Result<SweepResult, String> {
-        match self {
-            Self::Dense(s) => s.sweep(frequencies),
-            Self::Iterative(s) => s.sweep(frequencies),
+    /// Through a prepared reduction when there is one (already prepared:
+    /// no factorization), otherwise each path sweeps its own way.
+    fn sweep(
+        &self,
+        reduction: Option<&ModalReduction<'_>>,
+        frequencies: &[f64],
+    ) -> Result<SweepResult, String> {
+        match (reduction, self) {
+            (Some(r), _) => r.sweep(frequencies),
+            (None, Self::Dense(s)) => s.sweep(frequencies),
+            (None, Self::Iterative(s)) => s.sweep(frequencies),
         }
         .map_err(|e| e.to_string())
     }
 
+    /// The modal reduction a dense sweep of `frequencies` prepares
+    /// (`MeshSystem::reduce_for`); `None` on the iterative path and for a
+    /// sweep too short to amortize it.
+    fn reduce_for(&self, frequencies: &[f64]) -> Option<ModalReduction<'_>> {
+        match self {
+            Self::Dense(s) => s.reduce_for(frequencies),
+            Self::Iterative(_) => None,
+        }
+    }
+
     fn currents(
         &self,
+        reduction: Option<&ModalReduction<'_>>,
         frequency: f64,
         excitation: &[Complex<f64>],
     ) -> Result<CurrentSolution, String> {
-        match self {
-            Self::Dense(s) => s.currents(frequency, excitation),
-            Self::Iterative(s) => s.currents(frequency, excitation),
+        match (reduction, self) {
+            (Some(r), _) => r.currents(frequency, excitation),
+            (None, Self::Dense(s)) => s.currents(frequency, excitation),
+            (None, Self::Iterative(s)) => s.currents(frequency, excitation),
         }
         .map_err(|e| e.to_string())
     }
@@ -315,7 +335,9 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
     };
 
     warnings.extend(assembled.warnings());
-    let sweep_result = assembled.sweep(&frequencies)?;
+    // One reduction serves the sweep and the currents of a long dense sweep.
+    let reduction = assembled.reduce_for(&frequencies);
+    let sweep_result = assembled.sweep(reduction.as_ref(), &frequencies)?;
 
     let n_ports = problem.ports.len();
     let excitation: Vec<Complex<f64>> = match req.excitation {
@@ -346,7 +368,7 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
     let mut cli_currents_blocks = Vec::with_capacity(frequencies.len());
 
     for (k, &freq) in frequencies.iter().enumerate() {
-        let sol = assembled.currents(freq, &excitation)?;
+        let sol = assembled.currents(reduction.as_ref(), freq, &excitation)?;
         if k == 0 {
             for (f_geom, f_cur) in raw_filaments.iter().zip(&sol.filaments) {
                 let s = f_geom.start();
@@ -451,53 +473,62 @@ mod tests {
     use super::*;
     use fasterhenry_cli::materials::{Assignment, Material};
 
+    /// The `currents` block is the CLI's, for either path and either
+    /// excitation — and whether the dense sweep is short enough to stay on
+    /// the direct path or long enough to prepare the modal reduction (issue
+    /// #509), which both front ends do once, for the impedances and the
+    /// currents together.
     #[test]
     fn cli_json_exports_numeric_excitation_pairs_in_port_order() {
         let deck = include_str!("../../fasterhenry-cli/tests/data/twobar.inp");
         let problem = Problem::from(inp::parse(deck).unwrap());
         let quadrature = [[1.0, 0.0], [0.0, 1.0]];
-        let frequencies = [1e6, 1e8, 1e9];
-        for (excitation, expected) in [
-            (Some(quadrature.to_vec()), quadrature),
-            (None, [[1.0, 0.0], [0.0, 0.0]]),
-        ] {
-            let phasors = excitation.as_ref().map(|pairs| {
-                pairs
-                    .iter()
-                    .map(|&[re, im]| Complex::new(re, im))
-                    .collect::<Vec<_>>()
-            });
-            for solver in [SolverChoice::Dense, SolverChoice::Iterative] {
-                let resp = solve_request(SolveRequest {
-                    deck: Some(deck.to_owned()),
-                    frequencies_hz: Some(frequencies.to_vec()),
-                    excitation: excitation.clone(),
-                    solver,
-                    ..SolveRequest::default()
+        let long: Vec<f64> = (0..fasterhenry::MODAL_CROSSOVER_FREQUENCIES + 4)
+            .map(|k| 10f64.powi(k as i32 / 2) * if k % 2 == 1 { 3.0 } else { 1.0 })
+            .collect();
+        for frequencies in [vec![1e6, 1e8, 1e9], long] {
+            for (excitation, expected) in [
+                (Some(quadrature.to_vec()), quadrature),
+                (None, [[1.0, 0.0], [0.0, 0.0]]),
+            ] {
+                let phasors = excitation.as_ref().map(|pairs| {
+                    pairs
+                        .iter()
+                        .map(|&[re, im]| Complex::new(re, im))
+                        .collect::<Vec<_>>()
                 });
-                let SolveResponse::Ok(payload) = resp else {
-                    panic!("expected Ok, got {resp:?}");
-                };
-                assert_eq!(
-                    payload.cli_json["currents"]["excitation"],
-                    serde_json::json!(expected)
-                );
-                let (_, _, cli_block) = fasterhenry_cli::run_with_currents_excitation(
-                    &problem,
-                    Some(frequencies.to_vec()),
-                    solver,
-                    phasors.as_deref(),
-                    &mut Vec::new(),
-                )
-                .unwrap();
-                assert_eq!(
-                    cli_block["by_frequency"].as_array().unwrap().len(),
-                    frequencies.len()
-                );
-                assert_eq!(
-                    payload.cli_json["currents"], cli_block,
-                    "{solver:?}, excitation {excitation:?}"
-                );
+                for solver in [SolverChoice::Dense, SolverChoice::Iterative] {
+                    let resp = solve_request(SolveRequest {
+                        deck: Some(deck.to_owned()),
+                        frequencies_hz: Some(frequencies.clone()),
+                        excitation: excitation.clone(),
+                        solver,
+                        ..SolveRequest::default()
+                    });
+                    let SolveResponse::Ok(payload) = resp else {
+                        panic!("expected Ok, got {resp:?}");
+                    };
+                    assert_eq!(
+                        payload.cli_json["currents"]["excitation"],
+                        serde_json::json!(expected)
+                    );
+                    let (_, _, cli_block) = fasterhenry_cli::run_with_currents_excitation(
+                        &problem,
+                        Some(frequencies.clone()),
+                        solver,
+                        phasors.as_deref(),
+                        &mut Vec::new(),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        cli_block["by_frequency"].as_array().unwrap().len(),
+                        frequencies.len()
+                    );
+                    assert_eq!(
+                        payload.cli_json["currents"], cli_block,
+                        "{solver:?}, excitation {excitation:?}, {frequencies:?}"
+                    );
+                }
             }
         }
     }
