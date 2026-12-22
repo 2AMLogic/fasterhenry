@@ -13,6 +13,10 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ### 2026-12-21
 
+- **PR #517**: refactor: share assembled solver dispatch between CLI and workbench
+- **PR #515**: refactor: move inp.rs inline test module into inp/tests.rs
+- **Issue #516** (closed): Share the assembled solver dispatch between the CLI and workbench
+- **Issue #208** (closed): Split inp.rs: move 5k-line inline test module into a child file
 - **PR #513**: refactor: extract ground-plane grammar from inp.rs into child module
 - **Issue #171** (closed): Refactor: split the 8.5k-line fasterhenry-cli/src/inp.rs into an inp/ module directory
 - **PR #510**: perf: reduce the dense internal-loop pencil once for multi-frequency sweeps
@@ -294,8 +298,4 @@ Chronological record of completed work in this repository, maintained by the Gui
 ### 2026-10-23
 
 - **PR #217**: chore(loom): resync installed Loom to v0.19.1209
-
-### 2026-10-22
-
-- **PR #215**: chore(loom): resync installed Loom to v0.19.1205
 
