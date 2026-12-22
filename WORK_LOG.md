@@ -11,6 +11,12 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Entries
 
+### 2026-12-22
+
+- **PR #520**: chore(loom): resync installed Loom to v0.20.165
+- **PR #512**: Bump Repo Skills 0.29.20 -> 0.29.29
+- **PR #519**: chore(loom): resync installed Loom to v0.20.164
+
 ### 2026-12-21
 
 - **PR #517**: refactor: share assembled solver dispatch between CLI and workbench
