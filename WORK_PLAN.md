@@ -16,7 +16,7 @@ it is waiting on, see the "Blocked and waiting" table in
 direction behind this queue, and it is where operator-owned items are explained.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T05:00:24Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T05:13:43Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -33,7 +33,7 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-_None._
+- **#74**: Operator-run: real-deck corpus head-to-head against FastHenry (parse + Z agreement + timing) *(held)*
 
 ## Ready
 
@@ -73,7 +73,7 @@ _None._
 
 ## Proposed (Architect / Hermit)
 
-- **#208**: Split inp.rs: move 5k-line inline test module into a child file *(hermit)*
+_None._
 
 ## Epics
 
@@ -85,13 +85,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 1 |
 | Very important | 0 |
-| Important | 0 |
+| Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 1 |
-| Held, no other bucket | 6 |
+| Held, no other bucket | 5 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 1 |
 | Curated | 0 |
-| Architect / Hermit proposals | 1 |
+| Architect / Hermit proposals | 0 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->
