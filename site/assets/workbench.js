@@ -32,7 +32,7 @@
     preset: "spiral",
     freqIdx: 14, // 1 GHz
     outTab: "spice",
-    zExaggerate: true,
+    zExaggerate: false,
     showFlow: true,
     fasthenryCompat: true,
     spiral: {
@@ -194,20 +194,20 @@
     const t = p.metal === "sky130_met5" ? 1.26e-6 : Math.max(isNano ? 45e-9 : 1e-6, p.t_um * 1e-6 * scale);
     const s = p.s_um * 1e-6 * scale;
     const pitch = w + s;
-    const r0 = (p.din_mm * 1e-3 * scale) * 0.5;
-    const halfSteps = Math.round(p.turns * 4); // 4 quarter-segments per turn
+    // Clear inner opening is d_in, so inner centerline half-span is d_in/2 + w/2
+    const r0 = (p.din_mm * 1e-3 * scale) * 0.5 + w * 0.5;
+    const halfSteps = Math.round(p.turns * 4); // 4 orthogonal legs per turn
 
-    const pts = [{ x: r0, y: 0 }];
-    let x = r0, y = 0;
-    // Outward non-self-intersecting planar square spiral
+    let x = -r0, y = -r0;
+    const pts = [{ x, y }];
+    // True corner-started outward Archimedean square spiral: uniform gap s on all 4 sides
     for (let k = 0; k < halfSteps; k++) {
       const dir = k % 4;
-      const ring = Math.floor(k / 4);
-      const ext = r0 + ring * pitch;
-      if (dir === 0) y = ext;
-      else if (dir === 1) x = -ext;
-      else if (dir === 2) y = -ext;
-      else x = ext + pitch;
+      const stepLen = 2 * r0 + Math.floor(k / 2) * pitch;
+      if (dir === 0) y += stepLen;
+      else if (dir === 1) x += stepLen;
+      else if (dir === 2) y -= stepLen;
+      else x -= stepLen;
       pts.push({ x, y });
     }
 
@@ -919,8 +919,7 @@
     const cz = (minZ + maxZ) * 0.5;
     const spanXY = Math.max(maxX - minX, maxY - minY, 1e-12);
     const spanZ = Math.max(maxZ - minZ, 1e-12);
-    // Gentle vertical exaggeration when thin foil sits on wide XY footprint
-    const zBoost = state.zExaggerate && spanXY / spanZ > 8 ? Math.min(6, Math.max(2.5, (spanXY / spanZ) * 0.14)) : 1.0;
+    const zBoost = state.zExaggerate ? 4.0 : 1.0;
     const span = Math.max(spanXY, spanZ * zBoost, 1e-12);
     const baseScale = (Math.min(W, H) * 0.68 * state.cam.zoom) / span;
 
@@ -975,13 +974,99 @@
     document.getElementById("wb-jmin").textContent = fmtDensity(jMin);
     document.getElementById("wb-jmax").textContent = fmtDensity(jMax);
 
-    // Build depth-sorted faces across all filaments
+    // Reconstruct per-segment centerlines & cross-section spans to form water-tight
+    // 45-degree mitered corners where two orthogonal planar segments meet.
+    const segMap = new Map();
+    for (let k = 0; k < fils.length; k++) {
+      const f = fils[k];
+      const sid = f.segment;
+      const area = Math.max(1e-24, f.width * f.height);
+      let info = segMap.get(sid);
+      if (!info) {
+        info = {
+          sid,
+          areaSum: 0,
+          sx: 0, sy: 0, sz: 0,
+          ex: 0, ey: 0, ez: 0,
+          uMin: Infinity, uMax: -Infinity,
+          zTop: -Infinity,
+          filIds: []
+        };
+        segMap.set(sid, info);
+      }
+      info.areaSum += area;
+      info.sx += f.start[0] * area;
+      info.sy += f.start[1] * area;
+      info.sz += f.start[2] * area;
+      info.ex += f.end[0] * area;
+      info.ey += f.end[1] * area;
+      info.ez += f.end[2] * area;
+      const u = f.start[0] * f.width_dir[0] + f.start[1] * f.width_dir[1] + f.start[2] * f.width_dir[2];
+      info.uMin = Math.min(info.uMin, u - f.width * 0.5);
+      info.uMax = Math.max(info.uMax, u + f.width * 0.5);
+      info.zTop = Math.max(info.zTop, f.start[2] + f.height * 0.5, f.end[2] + f.height * 0.5);
+      info.filIds.push(k);
+    }
+
+    const segInfos = Array.from(segMap.values());
+    for (const s of segInfos) {
+      const inv = 1 / s.areaSum;
+      s.start = [s.sx * inv, s.sy * inv, s.sz * inv];
+      s.end = [s.ex * inv, s.ey * inv, s.ez * inv];
+      const dx = s.end[0] - s.start[0];
+      const dy = s.end[1] - s.start[1];
+      const dz = s.end[2] - s.start[2];
+      s.len = Math.hypot(dx, dy, dz) || 1e-12;
+      s.dir = [dx / s.len, dy / s.len, dz / s.len];
+      s.totalW = Math.max(0, s.uMax - s.uMin);
+      s.miterStart = null; // unit vector of neighbor pointing away from start node
+      s.miterEnd = null;   // unit vector of neighbor pointing away from end node
+    }
+
+    // Detect degree-2 orthogonal planar corners and record miter partner tangents
+    const nodeTol = Math.max(spanXY * 1e-6, 1e-11);
+    const endpoints = [];
+    for (const s of segInfos) {
+      endpoints.push({ seg: s, atEnd: false, pt: s.start });
+      endpoints.push({ seg: s, atEnd: true, pt: s.end });
+    }
+    const usedEp = new Uint8Array(endpoints.length);
+    for (let i = 0; i < endpoints.length; i++) {
+      if (usedEp[i]) continue;
+      const cluster = [i];
+      const pi = endpoints[i].pt;
+      for (let j = i + 1; j < endpoints.length; j++) {
+        if (usedEp[j]) continue;
+        const pj = endpoints[j].pt;
+        if (Math.hypot(pi[0] - pj[0], pi[1] - pj[1], pi[2] - pj[2]) <= nodeTol) {
+          cluster.push(j);
+        }
+      }
+      for (const idx of cluster) usedEp[idx] = 1;
+      if (cluster.length !== 2) continue;
+      const a = endpoints[cluster[0]];
+      const b = endpoints[cluster[1]];
+      if (a.seg === b.seg) continue;
+      const planarA = Math.abs(a.seg.dir[2]) < 1e-3;
+      const planarB = Math.abs(b.seg.dir[2]) < 1e-3;
+      const maxW = Math.max(a.seg.totalW, b.seg.totalW, 1e-15);
+      const sameW = Math.abs(a.seg.totalW - b.seg.totalW) <= 0.08 * maxW;
+      const dot = a.seg.dir[0] * b.seg.dir[0] + a.seg.dir[1] * b.seg.dir[1] + a.seg.dir[2] * b.seg.dir[2];
+      if (!planarA || !planarB || !sameW || Math.abs(dot) > 0.02) continue;
+      // Tangent pointing away from the shared corner along the partner segment
+      const awayB = b.atEnd ? [-b.seg.dir[0], -b.seg.dir[1], -b.seg.dir[2]] : b.seg.dir;
+      const awayA = a.atEnd ? [-a.seg.dir[0], -a.seg.dir[1], -a.seg.dir[2]] : a.seg.dir;
+      if (a.atEnd) a.seg.miterEnd = awayB;
+      else a.seg.miterStart = awayB;
+      if (b.atEnd) b.seg.miterEnd = awayA;
+      else b.seg.miterStart = awayA;
+    }
+
+    // Build depth-sorted faces across all filaments (sub-sliced longitudinally for exact painter sort)
     const faces = [];
     const filCenters = new Array(fils.length);
-    const FACES_IDX = [
-      [0, 1, 2, 3, 0.96],
-      [4, 7, 6, 5, 0.96],
-      [0, 4, 5, 1, 1.00], // top/side
+    const SIDE_FACES = [
+      [0, 4, 5, 1, 1.00],
       [3, 2, 6, 7, 0.74],
       [0, 3, 7, 4, 0.86],
       [1, 5, 6, 2, 0.88]
@@ -989,6 +1074,7 @@
 
     for (let k = 0; k < fils.length; k++) {
       const f = fils[k];
+      const sInfo = segMap.get(f.segment);
       const hw = f.width * 0.5;
       const hh = f.height * 0.5;
       const wx = f.width_dir[0] * hw, wy = f.width_dir[1] * hw, wz = f.width_dir[2] * hw;
@@ -996,16 +1082,40 @@
       const sx = f.start[0], sy = f.start[1], sz = f.start[2];
       const ex = f.end[0], ey = f.end[1], ez = f.end[2];
 
-      const corners = [
-        project(sx - wx - hx, sy - wy - hy, sz - wz - hz),
-        project(sx + wx - hx, sy + wy - hy, sz + wz - hz),
-        project(sx + wx + hx, sy + wy + hy, sz + wz + hz),
-        project(sx - wx + hx, sy - wy + hy, sz - wz + hz),
-        project(ex - wx - hx, ey - wy - hy, ez - wz - hz),
-        project(ex + wx - hx, ey + wy - hy, ez + wz - hz),
-        project(ex + wx + hx, ey + wy + hy, ez + wz + hz),
-        project(ex - wx + hx, ey - wy + hy, ez - wz + hz)
+      const rawStart = [
+        [sx - wx - hx, sy - wy - hy, sz - wz - hz],
+        [sx + wx - hx, sy + wy - hy, sz + wz - hz],
+        [sx + wx + hx, sy + wy + hy, sz + wz + hz],
+        [sx - wx + hx, sy - wy + hy, sz - wz + hz]
       ];
+      const rawEnd = [
+        [ex - wx - hx, ey - wy - hy, ez - wz - hz],
+        [ex + wx - hx, ey + wy - hy, ez + wz - hz],
+        [ex + wx + hx, ey + wy + hy, ez + wz + hz],
+        [ex - wx + hx, ey - wy + hy, ez - wz + hz]
+      ];
+
+      // Apply exact 45-degree miter plane shift at orthogonal planar corners:
+      // Displacement into segment interior (u_away) is +((v - n) · m) * u_away,
+      // where u_away = +d at start and u_away = -d at end.
+      if (sInfo && sInfo.miterStart) {
+        const n = sInfo.start, d = sInfo.dir, m = sInfo.miterStart;
+        for (let ci = 0; ci < 4; ci++) {
+          const v = rawStart[ci];
+          const rDotM = (v[0] - n[0]) * m[0] + (v[1] - n[1]) * m[1] + (v[2] - n[2]) * m[2];
+          const shift = Math.max(-sInfo.len * 0.48, Math.min(sInfo.len * 0.48, rDotM));
+          rawStart[ci] = [v[0] + shift * d[0], v[1] + shift * d[1], v[2] + shift * d[2]];
+        }
+      }
+      if (sInfo && sInfo.miterEnd) {
+        const n = sInfo.end, d = sInfo.dir, m = sInfo.miterEnd;
+        for (let ci = 0; ci < 4; ci++) {
+          const v = rawEnd[ci];
+          const rDotM = (v[0] - n[0]) * m[0] + (v[1] - n[1]) * m[1] + (v[2] - n[2]) * m[2];
+          const shift = Math.max(-sInfo.len * 0.48, Math.min(sInfo.len * 0.48, -rDotM));
+          rawEnd[ci] = [v[0] + shift * d[0], v[1] + shift * d[1], v[2] + shift * d[2]];
+        }
+      }
 
       const pStart = project(sx, sy, sz);
       const pEnd = project(ex, ey, ez);
@@ -1018,18 +1128,56 @@
       };
 
       const tColor = normJ(jArr[k]);
-      for (let fi = 0; fi < 6; fi++) {
-        const [i0, i1, i2, i3, shade] = FACES_IDX[fi];
-        const c0 = corners[i0], c1 = corners[i1], c2 = corners[i2], c3 = corners[i3];
-        // Back-face cull in screen space (winding check)
-        const cross = (c1.x - c0.x) * (c2.y - c0.y) - (c1.y - c0.y) * (c2.x - c0.x);
-        if (cross > 0 && fils.length > 120) continue;
-        const zAvg = (c0.z + c1.z + c2.z + c3.z) * 0.25;
+      const filLen = Math.hypot(ex - sx, ey - sy, ez - sz);
+      const nSub = fils.length > 450
+        ? 1
+        : Math.min(8, Math.max(1, Math.ceil(filLen / Math.max(f.width * 3.0, spanXY * 0.14))));
+
+      let prevRing = rawStart.map((v) => project(v[0], v[1], v[2]));
+      if (!(sInfo && sInfo.miterStart)) {
+        const [c0, c1, c2, c3] = prevRing;
         faces.push({
-          k,
-          c0, c1, c2, c3,
-          z: zAvg,
-          fill: sampleColormap(tColor, shade),
+          k, c0, c1, c2, c3,
+          z: (c0.z + c1.z + c2.z + c3.z) * 0.25,
+          fill: sampleColormap(tColor, 0.96),
+          hot: tColor > 0.72
+        });
+      }
+
+      for (let s = 1; s <= nSub; s++) {
+        const u = s / nSub;
+        const nextRing = s === nSub
+          ? rawEnd.map((v) => project(v[0], v[1], v[2]))
+          : [0, 1, 2, 3].map((ci) =>
+              project(
+                rawStart[ci][0] + (rawEnd[ci][0] - rawStart[ci][0]) * u,
+                rawStart[ci][1] + (rawEnd[ci][1] - rawStart[ci][1]) * u,
+                rawStart[ci][2] + (rawEnd[ci][2] - rawStart[ci][2]) * u
+              )
+            );
+        const ring8 = [
+          prevRing[0], prevRing[1], prevRing[2], prevRing[3],
+          nextRing[0], nextRing[1], nextRing[2], nextRing[3]
+        ];
+        for (let fi = 0; fi < 4; fi++) {
+          const [i0, i1, i2, i3, shade] = SIDE_FACES[fi];
+          const c0 = ring8[i0], c1 = ring8[i1], c2 = ring8[i2], c3 = ring8[i3];
+          faces.push({
+            k, c0, c1, c2, c3,
+            z: (c0.z + c1.z + c2.z + c3.z) * 0.25,
+            fill: sampleColormap(tColor, shade),
+            hot: tColor > 0.72
+          });
+        }
+        prevRing = nextRing;
+      }
+
+      if (!(sInfo && sInfo.miterEnd)) {
+        const [c4, c5, c6, c7] = prevRing;
+        faces.push({
+          k, c0: c4, c1: c7, c2: c6, c3: c5,
+          z: (c4.z + c7.z + c6.z + c5.z) * 0.25,
+          fill: sampleColormap(tColor, 0.96),
           hot: tColor > 0.72
         });
       }
@@ -1085,28 +1233,42 @@
       ctx3d.restore();
     }
 
-    // Optional instantaneous current flow vectors on significant filaments
+    // Clean instantaneous current flow vectors: 1 arrow per multi-filament conductor segment
+    // (or decimated grid arrows on ground-plane meshes where each cell is its own segment)
     if (state.showFlow && jMax > 0) {
-      const stride = fils.length > 500 ? 2 : 1;
+      const planeStride = segInfos.length > 40 ? 4 : 1;
       ctx3d.save();
-      ctx3d.strokeStyle = "rgba(255, 250, 235, 0.82)";
-      ctx3d.lineWidth = 1.25;
-      for (let k = 0; k < fils.length; k += stride) {
-        if (jArr[k] < jMax * 0.18) continue;
-        const fc = filCenters[k];
-        const forward = iReArr[k] >= 0;
-        const a = forward ? fc.pStart : fc.pEnd;
-        const b = forward ? fc.pEnd : fc.pStart;
+      ctx3d.strokeStyle = "rgba(198, 205, 214, 0.92)";
+      ctx3d.lineWidth = 1.4;
+      for (let si = 0; si < segInfos.length; si += planeStride) {
+        const s = segInfos[si];
+        let iSum = 0;
+        let peakSegJ = 0;
+        for (const fk of s.filIds) {
+          iSum += iReArr[fk];
+          if (jArr[fk] > peakSegJ) peakSegJ = jArr[fk];
+        }
+        if (peakSegJ < jMax * 0.12) continue;
+        const zLift = s.zTop + Math.max(spanZ * 0.04, 1e-9);
+        const pA = project(s.start[0], s.start[1], zLift);
+        const pB = project(s.end[0], s.end[1], zLift);
+        const forward = iSum >= 0;
+        const a = forward ? pA : pB;
+        const b = forward ? pB : pA;
         const dx = b.x - a.x, dy = b.y - a.y;
         const segLen = Math.hypot(dx, dy);
-        if (segLen < 12) continue;
+        if (segLen < 16) continue;
         const ux = dx / segLen, uy = dy / segLen;
         const mx = (a.x + b.x) * 0.5, my = (a.y + b.y) * 0.5;
-        const tipX = mx + ux * 4.5, tipY = my + uy * 4.5;
+        const halfShaft = Math.min(8, segLen * 0.18);
+        const tipX = mx + ux * halfShaft, tipY = my + uy * halfShaft;
+        const tailX = mx - ux * halfShaft, tailY = my - uy * halfShaft;
         ctx3d.beginPath();
-        ctx3d.moveTo(tipX - ux * 5.5 - uy * 3.0, tipY - uy * 5.5 + ux * 3.0);
+        ctx3d.moveTo(tailX, tailY);
         ctx3d.lineTo(tipX, tipY);
-        ctx3d.lineTo(tipX - ux * 5.5 + uy * 3.0, tipY - uy * 5.5 - ux * 3.0);
+        ctx3d.moveTo(tipX - ux * 5.0 - uy * 3.0, tipY - uy * 5.0 + ux * 3.0);
+        ctx3d.lineTo(tipX, tipY);
+        ctx3d.lineTo(tipX - ux * 5.0 + uy * 3.0, tipY - uy * 5.0 - ux * 3.0);
         ctx3d.stroke();
       }
       ctx3d.restore();
