@@ -11,6 +11,11 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Entries
 
+### 2026-12-24
+
+- **PR #523**: chore: release 0.2.1
+- **PR #522**: chore(loom): resync installed Loom to v0.20.176
+
 ### 2026-12-22
 
 - **PR #520**: chore(loom): resync installed Loom to v0.20.165
@@ -300,8 +305,4 @@ Chronological record of completed work in this repository, maintained by the Gui
 ### 2026-10-25
 
 - **PR #223**: chore(loom): resync installed Loom to v0.19.1225
-
-### 2026-10-23
-
-- **PR #217**: chore(loom): resync installed Loom to v0.19.1209
 
