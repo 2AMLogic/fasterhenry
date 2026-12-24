@@ -1370,7 +1370,7 @@
       const [lLo, lHi] = paddedBounds(lVals, ghNh ? [ghNh] : null);
       const qVals = metrics.map((m) => m.q11);
       const [qLo, qHi] = [0, Math.max(5, Math.max(...qVals) * 1.15)];
-      drawFrame(yTop1, "L(f) nH  [dashed: DC Greenhouse]", "#3ee0e8", "Q(f)", "#ffa028");
+      drawFrame(yTop1, W < 420 ? "L(f) nH [dashed: DC ref]" : "L(f) nH  [dashed: DC Greenhouse]", "#3ee0e8", "Q(f)", "#ffa028");
       drawTicks(yTop1, lLo, lHi, "left", "#8d97a5");
       drawTicks(yTop1, qLo, qHi, "right", "#ffa028");
       if (ghNh !== null) {
@@ -1389,7 +1389,7 @@
       const mVals = metrics.map((m) => m.m12 * 1e9);
       const dVals = metrics.map((m) => m.lDiff * 1e9);
       const [lLo, lHi] = paddedBounds(lVals, mVals.concat(dVals));
-      drawFrame(yTop1, "L₁₁ (cyan) · M₁₂ (orange) · L_diff (dashed), nH", "#3ee0e8", `k = ${metrics[state.freqIdx].k.toFixed(3)}`, "#ffa028");
+      drawFrame(yTop1, W < 420 ? "L₁₁ · M₁₂ · L_d, nH" : "L₁₁ (cyan) · M₁₂ (orange) · L_diff (dashed), nH", "#3ee0e8", `k = ${metrics[state.freqIdx].k.toFixed(3)}`, "#ffa028");
       drawTicks(yTop1, lLo, lHi, "left", "#8d97a5");
       plotLine(yTop1, dVals, lLo, lHi, "#c6cdd6", true);
       plotLine(yTop1, lVals, lLo, lHi, "#3ee0e8", false);
