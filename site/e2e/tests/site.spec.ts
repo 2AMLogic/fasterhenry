@@ -1,20 +1,21 @@
 import { expect, test, type Page } from "@playwright/test";
 
-const PAGES = [
+const PAGES: { path: string; title: string; h1: string | RegExp | null }[] = [
   {
     path: "/",
     title: "fasterhenry: PEEC resistance and inductance extraction in Rust",
     h1: "PEEC resistance and inductance extraction of 3-D conductor geometries, in Rust",
   },
-  { path: "/workbench/", title: "Workbench: fasterhenry", h1: "PEEC & 3-D current-crowding workbench" },
-  { path: "/get-started/", title: "Get started: fasterhenry", h1: "Get started" },
+  { path: "/workbench/", title: "Workbench: fasterhenry", h1: null },
   { path: "/gallery/", title: "Gallery: fasterhenry", h1: "Gallery" },
-  { path: "/benchmarks/", title: "Benchmarks: fasterhenry", h1: "Benchmarks" },
   { path: "/validation/", title: "Validation: fasterhenry", h1: /.+/ },
+  { path: "/get-started/", title: "Get started: fasterhenry", h1: "Get started" },
+  { path: "/benchmarks/", title: "Benchmarks: fasterhenry", h1: "Benchmarks" },
   { path: "/fasthenry-users/", title: "FastHenry users: fasterhenry", h1: "FastHenry users" },
   { path: "/about/", title: "About: fasterhenry", h1: "About" },
 ];
-const NAV = ["Workbench", "Get started", "Gallery", "Benchmarks", "Validation", "FastHenry users", "About"];
+const NAV = ["Workbench", "Gallery", "Validation", "Get started"];
+const NAV_PATHS = new Set(["/workbench/", "/gallery/", "/validation/", "/get-started/"]);
 
 /** Collect everything that goes wrong while a page loads. */
 function watch(page: Page): string[] {
@@ -33,8 +34,12 @@ for (const p of PAGES) {
       const response = await page.goto(p.path, { waitUntil: "load" });
       expect(response?.status()).toBe(200);
       await expect(page).toHaveTitle(p.title);
-      await expect(page.locator("h1")).toHaveCount(1);
-      await expect(page.locator("h1")).toHaveText(p.h1);
+      if (p.h1 === null) {
+        await expect(page.locator("h1")).toHaveCount(0);
+      } else {
+        await expect(page.locator("h1")).toHaveCount(1);
+        await expect(page.locator("h1")).toHaveText(p.h1);
+      }
       await expect(page.locator("html")).toHaveAttribute("lang", "en");
       await expect(page.locator('meta[name="description"]')).toHaveAttribute("content", /\S{3,}/);
 
@@ -42,7 +47,7 @@ for (const p of PAGES) {
       for (const label of NAV) await expect(nav.getByRole("link", { name: label, exact: true })).toBeVisible();
       // a page that is in the nav marks itself as the current one
       const current = nav.locator('[aria-current="page"]');
-      if (p.path === "/") await expect(current).toHaveCount(0);
+      if (!NAV_PATHS.has(p.path)) await expect(current).toHaveCount(0);
       else await expect(current).toHaveAttribute("href", p.path);
 
       // the build must not leave template placeholders in the page
@@ -50,13 +55,16 @@ for (const p of PAGES) {
       expect(problems).toEqual([]);
     });
 
-    test("every image renders and has alt text", async ({ page }) => {
+    test("every image renders and non-decorative images have alt text", async ({ page }) => {
       await page.goto(p.path, { waitUntil: "load" });
       for (const img of await page.locator("img").all()) {
         await img.scrollIntoViewIfNeeded();
         const src = await img.getAttribute("src");
         expect(await img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0), `${src} did not render`).toBe(true);
-        expect(await img.getAttribute("alt"), `${src} has no alt text`).toBeTruthy();
+        const decorative = await img.evaluate((el) => Boolean(el.closest('[aria-hidden="true"]')));
+        if (!decorative) {
+          expect(await img.getAttribute("alt"), `${src} has no alt text`).toBeTruthy();
+        }
       }
     });
 
@@ -144,30 +152,31 @@ test("the contents list is a rail on wide screens and a closed block below", asy
   expect(await details.evaluate((d: HTMLDetailsElement) => d.open)).toBe(false);
 });
 
-test("following Next from home visits every page once and ends", async ({ page }) => {
-  const visited = ["/"];
+test("workbench suppresses pagination while doc nav pages chain cleanly", async ({ page }) => {
   await page.goto("/");
-  for (let i = 0; i < 20; i++) {
+  await expect(page.locator("a[rel=next]")).toHaveAttribute("href", "/workbench/");
+  await page.goto("/workbench/");
+  await expect(page.locator("a[rel=next]")).toHaveCount(0);
+
+  const visited = ["/gallery/"];
+  await page.goto("/gallery/");
+  for (let i = 0; i < 10; i++) {
     const next = page.locator("a[rel=next]");
     if ((await next.count()) === 0) break;
     await next.click();
     visited.push(new URL(page.url()).pathname);
   }
-  expect(visited).toEqual(["/", ...NAV.map((_, i) => PAGES[i + 1].path)]);
+  expect(visited).toEqual(["/gallery/", "/validation/", "/get-started/"]);
 });
 
-test("every page has a Next link except the last, and doc pages end with a Source line", async ({ page }) => {
-  for (const p of PAGES.slice(0, -1)) {
-    await page.goto(p.path);
-    await expect(page.locator("a[rel=next]"), p.path).toHaveCount(1);
-  }
+test("doc pages end with a Source line", async ({ page }) => {
   for (const path of ["/benchmarks/", ...LONG]) {
     await page.goto(path);
     await expect(page.locator("p.source"), path).toContainText("Source: docs/");
   }
 });
 
-test("the 404 page lists every page", async ({ page }) => {
+test("the 404 page lists every primary nav page", async ({ page }) => {
   await page.goto("/no-such-page/");
   for (const label of NAV) await expect(page.locator("main").getByRole("link", { name: label, exact: true })).toBeVisible();
 });
@@ -175,8 +184,9 @@ test("the 404 page lists every page", async ({ page }) => {
 test("the primary navigation and the brand link go where they say", async ({ page }) => {
   await page.goto("/");
   const nav = page.getByRole("navigation", { name: "Primary" });
-  for (const p of PAGES.slice(1)) {
-    const label = NAV[PAGES.indexOf(p) - 1];
+  for (let i = 0; i < NAV.length; i++) {
+    const label = NAV[i];
+    const p = PAGES[i + 1];
     await nav.getByRole("link", { name: label, exact: true }).click();
     await expect(page).toHaveURL(p.path);
     await expect(page).toHaveTitle(p.title);
@@ -216,7 +226,7 @@ test("the landing page shows the hero figure, above-the-fold install and proof f
 
   const standalone = await request.get("/assets/hero-spiral.svg");   // still published for the README and sharing
   expect(standalone.status()).toBe(200);
-  expect(await standalone.text()).toContain("prefers-color-scheme:dark");
+  expect(await standalone.text()).toContain("#ffa028");
   const data = await request.get("/assets/hero-spiral.json");
   expect(data.status()).toBe(200);
   const heroData = await data.json();
@@ -377,11 +387,11 @@ test("no table cell breaks a word or number mid-token, and tables scroll inside 
 });
 
 test.describe("/fasthenry-users/ structure", () => {
-  test("has the three tiers in order, with the H1 matching the nav label", async ({ page }) => {
+  test("has the three tiers in order", async ({ page }) => {
     await page.goto("/fasthenry-users/");
     const ids = await page.locator("main > section").evaluateAll((els) => els.map((e) => e.id));
     expect(ids).toEqual(["quick-answer", "at-a-glance", "full-reference"]);
-    await expect(page.locator("h1")).toHaveText(await page.locator('nav [aria-current="page"]').innerText());
+    await expect(page.locator("h1")).toHaveText("FastHenry users");
     await expect(page.locator("#quick-answer pre").first()).toContainText("fasterhenry deck.inp");
   });
 
@@ -428,21 +438,19 @@ test.describe("/fasthenry-users/ structure", () => {
   });
 });
 
-test("follows the reader's dark colour scheme", async ({ page }) => {
+test("uses the canonical 2AM Logic nocturnal #0b0e13 background across colour schemes", async ({ page }) => {
   const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/");
-  expect(await background()).toBe("rgb(255, 255, 255)");
+  expect(await background()).toBe("rgb(11, 14, 19)");
   await page.emulateMedia({ colorScheme: "dark" });
-  expect(await background()).not.toBe("rgb(255, 255, 255)");
+  expect(await background()).toBe("rgb(11, 14, 19)");
 });
 
-test("charts follow the dark scheme: no white box, and the series stroke changes", async ({ page }) => {
+test("charts render on the nocturnal background without a white box and meet 3:1 contrast", async ({ page }) => {
   const probe = () => page.evaluate(() => {
     const svg = Array.from(document.querySelectorAll("figure svg.chart")).find((e) => getComputedStyle(e).display !== "none")!;
     const series = svg.querySelector("polyline.s1")!;
-    const rgb = (c: string) => c.match(/\d+/g)!.slice(0, 3).map(Number);
-    // the chart paints no background of its own: walk up to the first opaque one
     let bg = "rgba(0, 0, 0, 0)";
     for (let el: Element | null = svg; el; el = el.parentElement) {
       const c = getComputedStyle(el).backgroundColor;
@@ -450,23 +458,16 @@ test("charts follow the dark scheme: no white box, and the series stroke changes
     }
     return { stroke: getComputedStyle(series).stroke, bg, ownRects: Array.from(svg.querySelectorAll(":scope > rect")).filter((r) => getComputedStyle(r).fill !== "none").length };
   });
-  await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/");
-  const light = await probe();
-  await page.emulateMedia({ colorScheme: "dark" });
   const dark = await probe();
   expect(dark.ownRects, "a filled background rect would paint a white box (the unfilled .fr panel frames are fine)").toBe(0);
-  expect(dark.bg).not.toBe("rgb(255, 255, 255)");
-  expect(dark.stroke).not.toBe(light.stroke);
-  // series stroke against the chart background: at least 3:1 in both schemes
+  expect(dark.bg).toBe("rgb(11, 14, 19)");
   const lum = (c: string) => {
     const [r, g, b] = (c.match(/\d+/g) ?? []).slice(0, 3).map((v) => { const x = Number(v) / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   };
-  for (const m of [light, dark]) {
-    const [hi, lo] = [lum(m.stroke), lum(m.bg)].sort((a, b) => b - a);
-    expect((hi + 0.05) / (lo + 0.05)).toBeGreaterThanOrEqual(3);
-  }
+  const [hi, lo] = [lum(dark.stroke), lum(dark.bg)].sort((a, b) => b - a);
+  expect((hi + 0.05) / (lo + 0.05)).toBeGreaterThanOrEqual(3);
 });
 
 test("chart text is at least 11px as drawn on the phone project", async ({ page }, info) => {
@@ -488,8 +489,8 @@ test("chart text is at least 11px as drawn on the phone project", async ({ page 
   }
 });
 
-test("every page has exactly one h1 and it is the first heading in main", async ({ page }) => {
-  for (const p of PAGES) {
+test("every doc page has exactly one h1 and it is the first heading in main", async ({ page }) => {
+  for (const p of PAGES.filter((x) => x.h1 !== null)) {
     await page.goto(p.path);
     await expect(page.locator("h1")).toHaveCount(1);
     const first = await page.locator("main").locator("h1, h2, h3, h4, h5, h6").first().evaluate((el) => el.tagName);

@@ -100,9 +100,11 @@ class Build(unittest.TestCase):
 
     def test_footer_and_header_links(self):
         html = (build.DIST / "about" / "index.html").read_text()
-        for s in ("docs.rs/fasterhenry", "crates.io/crates/fasterhenry", build.crate_version(), "MIT license"):
-            self.assertIn(s, html.split("<footer>")[1])
-        self.assertIn('class="ghlink"', html)
+        for s in ("docs.rs/fasterhenry", "crates.io/crates/fasterhenry", build.crate_version(), "MIT license", "2AM Logic", "2amlogic.com"):
+            self.assertIn(s, html.split("<footer")[1])
+        self.assertIn('class="gh-link"', html)
+        for brand in ("2am.webp", "owl-hero.webp", "owl-hero-blink.webp"):
+            self.assertTrue((build.DIST / "assets/brand" / brand).is_file(), brand)
 
 
 def headings(n):
@@ -129,19 +131,21 @@ class Toc(unittest.TestCase):
         body, _ = build.add_toc('<h1>T</h1><h2 id="a">A</h2>' + '<h3 id="b">B <code>x</code></h3>' + "<h2>C</h2>" * 6)
         self.assertIn('<li class="l3"><a href="#b">B x</a></li>', body)
 
-    def test_next_chain_from_home_visits_every_page_once(self):
+    def test_next_chain_suppresses_workbench_and_chains_doc_pages(self):
         built = {"", "404"} | {slug for _, slug in build.NAV}
-        seen, cur = [""], ""
+        self.assertIn('href="/workbench/"', build.next_html("", built))
+        self.assertEqual(build.next_html("workbench", built), "")
+        seen, cur = ["gallery"], "gallery"
         while True:
             m = re.search(r'href="([^"]+)" rel="next"', build.next_html(cur, built))
             if not m:
                 break
             cur = m.group(1).strip("/")
             seen.append(cur)
-        self.assertEqual(seen, [""] + [slug for _, slug in build.NAV])
+        self.assertEqual(seen, ["gallery", "validation", "get-started"])
 
     def test_next_skips_unbuilt_pages(self):
-        self.assertIn('href="/about/"', build.next_html("", {"", "about"}))
+        self.assertIn('href="/gallery/"', build.next_html("", {"", "gallery"}))
 
 
 class BuiltPages(unittest.TestCase):
@@ -456,29 +460,26 @@ class Charts(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 build.hero_data(entries)
 
-    def test_series_colours_meet_3_to_1_on_the_background_in_both_themes(self):
+    def test_series_colours_meet_3_to_1_on_the_nocturnal_background(self):
         P = self.charts.PALETTE
-        for i in (0, 1):
-            for k in ("s1", "s2"):
-                self.assertGreaterEqual(self.charts.contrast(P[k][i], P["bg"][i]), 3.0, (k, i))
+        for k in ("s1", "s2"):
+            self.assertGreaterEqual(self.charts.contrast(P[k], P["bg"]), 3.0, k)
 
     def test_site_css_tokens_match_the_palette(self):
         css = (build.SITE / "site.css").read_text()
         P = self.charts.PALETTE
-        css = css.replace("--bg:#fff;", "--bg:#ffffff;")   # the palette spells it out
-        light, dark = css.split("@media (prefers-color-scheme:dark){:root{")
-        for key, var in (("fg", "fg"), ("muted", "muted"), ("frame", "frame"), ("grid", "line"),
-                         ("s1", "copper"), ("s2", "link"), ("bg", "bg")):
-            self.assertIn(f"--{var}:{P[key][0]};", light, key)
-            self.assertIn(f"--{var}:{P[key][1]};", dark, key)
+        for key, var in (("fg", "fog-200"), ("muted", "fog-400"), ("grid", "night-700"),
+                         ("s1", "neon-orange"), ("s2", "neon-cyan"), ("bg", "night-950")):
+            self.assertIn(f"--{var}: {P[key]};", css, key)
 
-    def test_inline_has_no_background_or_style_and_standalone_has_both_schemes(self):
+    def test_inline_has_no_background_or_style_and_standalone_has_nocturnal_style(self):
         inline = self.gen_hero.figure(self.hero)
         self.assertNotIn("<rect width=", inline)
         self.assertNotIn("<style", inline)
         self.assertNotIn("#ffffff", inline)
         alone = self.gen_hero.figure(self.hero, standalone=True)
-        self.assertIn("prefers-color-scheme:dark", alone)
+        self.assertIn("<style>", alone)
+        self.assertIn("#ffa028", alone)
         self.assertNotIn("<rect width=", alone)   # transparent: no white box on a dark page
 
     def test_ids_are_unique_across_a_page_and_charts_are_named(self):

@@ -5,24 +5,42 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{title}}</title>
 <meta name="description" content="{{description}}">
-<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+<link rel="icon" type="image/webp" href="/assets/brand/2am.webp">
 <link rel="stylesheet" href="/site.css?v={{css_hash}}">
 </head>
-<body>
+<body{{bodyclass}}>
 <a class="skip" href="#main">Skip to content</a>
-<header>
-<a class="brand" href="/"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true" focusable="false"><path d="M3 3H21V21H6V8H16V16H11"/></svg>fasterhenry</a>
-<a class="ghlink" href="{{repo}}">GitHub</a>
-<nav aria-label="Primary"><ul>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand-cluster">
+      <a class="owl-sign" href="https://2amlogic.com" aria-label="2AM Logic">
+        <span class="owl-stack" aria-hidden="true">
+          <img src="/assets/brand/owl-hero.webp" alt="" class="owl-layer">
+          <img src="/assets/brand/owl-hero-blink.webp" alt="" class="owl-layer owl-off">
+        </span>
+      </a>
+      <a class="brand-wordmark" href="https://2amlogic.com">2AM LOGIC</a>
+      <span class="brand-sep">//</span>
+      <a class="instrument-id" href="/">fasterhenry</a>
+      <span class="instrument-tag">3D PEEC R/L SOLVER</span>
+    </div>
+    <div class="topbar-right">
+      <nav aria-label="Primary"><ul>
 {{nav}}
-</ul></nav>
+      </ul></nav>
+      <a class="gh-link" href="{{repo}}" target="_blank" rel="noreferrer">GitHub &#8599;</a>
+    </div>
+  </div>
 </header>
 <main id="main"{{mainclass}}>
 {{body}}
 {{after}}
 </main>
-<footer>
-<p><span>fasterhenry {{version}}</span><span>MIT license</span><a href="{{repo}}">GitHub</a><a href="https://docs.rs/fasterhenry">docs.rs</a><a href="https://crates.io/crates/fasterhenry">crates.io</a></p>
+<footer class="site-footer">
+  <div class="footer-inner">
+    <span><code class="mono">fasterhenry {{version}}</code> &middot; MIT license &middot; 2AM Logic</span>
+    <span><a href="https://crates.io/crates/fasterhenry">crates.io</a> &middot; <a href="https://docs.rs/fasterhenry">docs.rs</a> &middot; <a href="{{repo}}">GitHub</a> &middot; <a href="https://2amlogic.com">2amlogic.com</a></span>
+  </div>
 </footer>
 </body>
 </html>

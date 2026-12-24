@@ -486,7 +486,7 @@ def hero_example(deck_text, hero_data):
     )
     return "\n".join([
         '<div class="io-step">',
-        f'<p class="io-label">1. FastHenry deck &mdash; <a href="{BLOB}/{escape(hero_data["deck"])}"><code>{escape(hero_data["deck"])}</code></a></p>',
+        f'<p class="io-label">1. FastHenry deck: <a href="{BLOB}/{escape(hero_data["deck"])}"><code>{escape(hero_data["deck"])}</code></a></p>',
         f'<pre><code>{escape(chr(10).join(body_lines))}\n</code></pre>',
         '</div>',
         '<div class="io-step">',

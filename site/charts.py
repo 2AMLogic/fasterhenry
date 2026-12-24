@@ -24,16 +24,15 @@ the full-width figures and let CSS show one.
 import math
 from html import escape
 
-# (light, dark) literal values for the standalone files. The inline charts use
-# the site tokens in site.css whose values are the same pairs.
+# Canonical 2AM Logic nocturnal bench tokens for inline and standalone SVGs.
 PALETTE = {
-    "fg":     ("#171c24", "#e6e9ee"),   # --fg: tick and title text
-    "muted":  ("#525c69", "#a3acb9"),   # --muted: guides, secondary text
-    "frame":  ("#6f7885", "#7c8697"),   # plot frame
-    "grid":   ("#d9dde3", "#2a313b"),   # --line: grid lines
-    "s1":     ("#a8400c", "#f0935a"),   # --copper: first series (R, dense)
-    "s2":     ("#0b5cad", "#7db8ff"),   # --link: second series (L, iterative)
-    "bg":     ("#ffffff", "#0f1318"),   # --bg: what the series must contrast with
+    "fg":     "#c6cdd6",   # --fog-200: tick and title text
+    "muted":  "#8d97a5",   # --fog-400: guides, secondary text
+    "frame":  "#8d97a5",   # --fog-400: plot frame
+    "grid":   "#232a36",   # --night-700: grid lines
+    "s1":     "#ffa028",   # --neon-orange: first series (R, dense)
+    "s2":     "#3ee0e8",   # --neon-cyan: second series (L, iterative)
+    "bg":     "#0b0e13",   # --night-950: nocturnal background
 }
 
 CLASSES = {   # class -> (property, palette key)
@@ -46,15 +45,15 @@ CLASSES = {   # class -> (property, palette key)
 }
 
 
-def _rules(i):
-    return "".join(f".{c}{{{prop}:{PALETTE[key][i]}}}" for c, (prop, key) in CLASSES.items())
+def _rules():
+    return "".join(f".{c}{{{prop}:{PALETTE[key]}}}" for c, (prop, key) in CLASSES.items())
 
 
 STANDALONE_STYLE = (
-    "<style>.cu,.ct,.sb{fill:none}.cu{stroke-linecap:square}.pl{fill:#a8400c;fill-opacity:.2;fill-rule:evenodd}"
+    "<style>.cu,.ct,.sb{fill:none}.cu{stroke-linecap:square}.pl{fill:#ffa028;fill-opacity:.2;fill-rule:evenodd}"
     ".ct{stroke-dasharray:4 3}.fr,.gr,.s1,.s2,.gd,.ln{fill:none}.fr,.gr,.gd{stroke-width:1}.s1,.s2,.ln{stroke-width:2.5;stroke-linejoin:round}"
     ".dt{stroke:none}.gd{stroke-dasharray:5 4}.b{font-weight:600}"
-    + _rules(0) + "@media (prefers-color-scheme:dark){.pl{fill:#f0935a}" + _rules(1) + "}</style>")
+    + _rules() + "</style>")
 
 # ---- sizes ------------------------------------------------------------------
 
@@ -73,7 +72,7 @@ def open_svg(W, H, uid, title, desc, fs, cls="chart", standalone=False, extra=""
     file, the embedded style. The caller appends the body and calls close_svg."""
     t, d = uid_ids(uid)
     o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" class="{cls}" role="img" '
-         f'aria-labelledby="{t}" aria-describedby="{d}" font-family="system-ui,sans-serif" font-size="{fs}"{extra}>',
+         f'aria-labelledby="{t}" aria-describedby="{d}" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="{fs}"{extra}>',
          f'<title id="{t}">{escape(title, quote=False)}</title>',
          f'<desc id="{d}">{escape(desc, quote=False)}</desc>']
     if standalone:

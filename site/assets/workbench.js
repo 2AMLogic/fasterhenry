@@ -384,6 +384,7 @@
   const paramsEl = document.getElementById("wb-params");
   const codeArea = document.getElementById("wb-code-area");
   const runDeckBtn = document.getElementById("wb-run-deck-btn");
+  const exportDrawer = document.getElementById("wb-export-drawer");
 
   function sliderCtrl(label, valText, min, max, step, val, onInput) {
     const wrap = document.createElement("div");
@@ -495,7 +496,7 @@
       paramsEl.append(
         toggleCtrl(
           "Ground return path (.hole slot)",
-          "SLOTTED GROUND (.hole active — return detour)",
+          "SLOTTED GROUND (.hole active: return detour)",
           "SOLID GROUND (direct image return under trace)",
           p.slotted,
           (v) => { p.slotted = v; }
@@ -533,9 +534,9 @@
       const minDim = p.material === "cu" ? 42 : 16;
       paramsEl.append(
         selectCtrl("Interconnect metal", [
-          ["cu", "Cu — Chawla Eq. (6) wire + Mayadas–Shatzkes (λ = 39 nm)"],
-          ["ru", "Ru(0001) — Fuchs–Sondheimer film (λ = 6.7 nm)"],
-          ["co", "Co(0001) — Fuchs–Sondheimer film (λ = 19.5 nm)"]
+          ["cu", "Cu: Chawla Eq. (6) wire + Mayadas-Shatzkes (lambda = 39 nm)"],
+          ["ru", "Ru(0001): Fuchs-Sondheimer film (lambda = 6.7 nm)"],
+          ["co", "Co(0001): Fuchs-Sondheimer film (lambda = 19.5 nm)"]
         ], p.material, (v) => {
           p.material = v;
           state.nanoGhost = { bulk: null, sized: null };
@@ -758,16 +759,13 @@
     const m = extractMetricsAt(p, state.freqIdx);
 
     document.getElementById("wb-freq-val").textContent = fmtFreq(m.f);
-    document.querySelectorAll(".wb-pill").forEach((btn) => {
-      btn.classList.toggle("is-on", Number(btn.dataset.fidx) === state.freqIdx);
-    });
 
     document.getElementById("wb-st-state").textContent =
       `OK (${p.solver})`;
     document.getElementById("wb-st-mesh").textContent =
       `${p.counts.filaments} fil · ${p.counts.internal_meshes} loops · ${p.counts.ports}p`;
     document.getElementById("wb-st-time").textContent =
-      `${p.timing_ms.total_ms.toFixed(1)} ms (WASM)`;
+      `${p.timing_ms.total_ms.toFixed(1)} ms`;
 
     if (state.preset === "busbar" && p.ports.length >= 2) {
       document.getElementById("wb-st-rlq").textContent =
@@ -822,7 +820,7 @@
       codeArea.value = frame.spice_subckt;
     } else if (state.outTab === "inp") {
       labelEl.innerHTML = editable
-        ? `Editable FastHenry <code>.inp</code> deck (or JSON problem) — edit and press <strong>Solve edited deck</strong>`
+        ? `Editable FastHenry <code>.inp</code> deck (or JSON problem): edit and press <strong>Solve edited deck</strong>`
         : `Generated FastHenry <code>.inp</code> deck for active template`;
       if (!editable || !codeArea.matches(":focus")) {
         codeArea.value = state.activeDeck;
@@ -845,11 +843,11 @@
   // ---- Colormap (2AM nocturnal thermal-neon LUT) ---------------------------
 
   const COLOR_STOPS = [
-    [0.00, [19, 29, 46]],    // #131d2e cold unlit core
-    [0.24, [24, 92, 125]],   // #185c7d deep teal
-    [0.50, [62, 224, 232]],  // #3ee0e8 neon-cyan
-    [0.78, [255, 160, 40]],  // #ffa028 neon-orange
-    [1.00, [255, 243, 208]]  // #fff3d0 incandescent edge
+    [0.00, [22, 27, 36]],    // #161b24 --night-800
+    [0.25, [42, 168, 176]],  // #2aa8b0 --neon-cyan-dim
+    [0.50, [62, 224, 232]],  // #3ee0e8 --neon-cyan
+    [0.72, [198, 205, 214]], // #c6cdd6 --fog-200
+    [1.00, [255, 160, 40]]   // #ffa028 --neon-orange
   ];
 
   function sampleColormap(t, shade) {
@@ -1052,7 +1050,7 @@
       ctx3d.fillStyle = q.fill;
       ctx3d.fill();
       if (q.k === state.hoverFil) {
-        ctx3d.strokeStyle = "#ffffff";
+        ctx3d.strokeStyle = "#c6cdd6";
         ctx3d.lineWidth = 1.4;
         ctx3d.stroke();
       } else {
@@ -1163,7 +1161,7 @@
         const gx = xOf(10 ** d);
         ctxVna.beginPath(); ctxVna.moveTo(gx, y0); ctxVna.lineTo(gx, y0 + ph); ctxVna.stroke();
       }
-      ctxVna.strokeStyle = "#343e4f";
+      ctxVna.strokeStyle = "#232a36";
       ctxVna.strokeRect(padL, y0, pw, ph);
       ctxVna.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
       ctxVna.fillStyle = titleColor;
@@ -1231,7 +1229,7 @@
       const [lLo, lHi] = paddedBounds(lVals, mVals.concat(dVals));
       drawFrame(yTop1, "L₁₁ (cyan) · M₁₂ (orange) · L_diff (dashed), nH", "#3ee0e8", `k = ${metrics[state.freqIdx].k.toFixed(3)}`, "#ffa028");
       drawTicks(yTop1, lLo, lHi, "left", "#8d97a5");
-      plotLine(yTop1, dVals, lLo, lHi, "#abe8bb", true);
+      plotLine(yTop1, dVals, lLo, lHi, "#c6cdd6", true);
       plotLine(yTop1, lVals, lLo, lHi, "#3ee0e8", false);
       plotLine(yTop1, mVals, lLo, lHi, "#ffa028", false);
     } else if (state.preset === "plane") {
@@ -1437,6 +1435,7 @@
       tab.classList.add("is-active");
       tab.setAttribute("aria-selected", "true");
       state.preset = tab.dataset.preset;
+      if (exportDrawer) exportDrawer.open = state.preset === "custom";
       renderControls();
       scheduleSolve(true);
     });
@@ -1449,20 +1448,11 @@
     t.setAttribute("aria-selected", on ? "true" : "false");
   });
 
-  // Frequency slider & pills
+  // Frequency slider
   const freqInput = document.getElementById("wb-freq-idx");
   freqInput.addEventListener("input", () => {
     state.freqIdx = Number(freqInput.value);
     updateAllViews();
-  });
-  document.querySelectorAll(".wb-pill").forEach((pill) => {
-    pill.addEventListener("click", () => {
-      const p = state.lastPayload;
-      if (!p) return;
-      state.freqIdx = Math.min(p.by_frequency.length - 1, Number(pill.dataset.fidx));
-      freqInput.value = String(state.freqIdx);
-      updateAllViews();
-    });
   });
 
   // Scrub frequency directly on VNA canvas
@@ -1667,16 +1657,19 @@
   });
 
   const dropzone = document.getElementById("wb-dropzone");
-  dropzone.addEventListener("dragover", (ev) => {
-    ev.preventDefault();
-    dropzone.classList.add("is-drag");
-  });
-  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("is-drag"));
-  dropzone.addEventListener("drop", (ev) => {
-    ev.preventDefault();
-    dropzone.classList.remove("is-drag");
-    const file = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
-    if (file) file.text().then(ingestUserDeckText);
+  [dropzone, exportDrawer].filter(Boolean).forEach((zone) => {
+    zone.addEventListener("dragover", (ev) => {
+      ev.preventDefault();
+      zone.classList.add("is-drag");
+    });
+    zone.addEventListener("dragleave", () => zone.classList.remove("is-drag"));
+    zone.addEventListener("drop", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      zone.classList.remove("is-drag");
+      const file = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+      if (file) file.text().then(ingestUserDeckText);
+    });
   });
 
   window.addEventListener("resize", () => {
@@ -1686,6 +1679,7 @@
   });
 
   // Boot!
+  if (exportDrawer) exportDrawer.open = state.preset === "custom";
   renderControls();
   scheduleSolve(true);
 })();

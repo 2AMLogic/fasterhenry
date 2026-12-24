@@ -52,9 +52,10 @@ ROOT = SITE.parent
 DIST = SITE / "dist"
 REPO = "https://github.com/2AMLogic/fasterhenry"
 NAV = [  # (label, slug)
-    ("Workbench", "workbench"), ("Get started", "get-started"),
-    ("Gallery", "gallery"), ("Benchmarks", "benchmarks"), ("Validation", "validation"),
-    ("FastHenry users", "fasthenry-users"), ("About", "about"),
+    ("Workbench", "workbench"),
+    ("Gallery", "gallery"),
+    ("Validation", "validation"),
+    ("Get started", "get-started"),
 ]
 
 
@@ -84,6 +85,8 @@ def page_sequence(built):
 
 
 def next_html(current, built):
+    if current == "workbench":
+        return ""
     seq = page_sequence(built)
     slugs = [slug for _, slug in seq]
     if current not in slugs or slugs.index(current) == len(seq) - 1:
@@ -376,7 +379,7 @@ def get_started_body(hero):
 
     parts = [
         '<p class="lede">Install the binary from crates.io, run a committed FastHenry <code>.inp</code> deck, '
-        'and export JSON, MAT v4 <code>Zc.mat</code>, an <code>ngspice</code> subcircuit, or filament currents &mdash; '
+        'and export JSON, MAT v4 <code>Zc.mat</code>, an <code>ngspice</code> subcircuit, or filament currents, '
         'or solve directly in your browser in the <a href="/workbench/">3-D PEEC Workbench</a>.</p>',
         '<h2 id="install">1. Install</h2>',
         render_markdown("\n".join(install_lines), cli, seen),
@@ -476,10 +479,16 @@ def main():
             body,
         )
         body, has_toc = add_toc(body)
-        after = "" if slug == "404" else source_html(meta) + next_html(slug, set(pages))
+        after = "" if slug in ("404", "workbench") else source_html(meta) + next_html(slug, set(pages))
+        main_classes = []
+        if has_toc:
+            main_classes.append("has-toc")
+        if slug == "workbench":
+            main_classes.append("is-workbench")
         fill = {**subs, "title": escape(meta["title"]), "description": escape(meta["description"], quote=True),
                 "nav": nav_html(slug, set(pages)), "body": body, "after": after,
-                "mainclass": ' class="has-toc"' if has_toc else ""}
+                "mainclass": f' class="{" ".join(main_classes)}"' if main_classes else "",
+                "bodyclass": ' class="wb-page"' if slug == "workbench" else ""}
         # body first; a body placeholder (e.g. the page body) takes a pass, its own {{repo}} the next
         for _ in range(3):
             out = re.sub(r"\{\{(\w+)\}\}", lambda m: fill[m.group(1)], out)
@@ -494,6 +503,9 @@ def main():
         target.write_text(out)
     shutil.copy(SITE / "site.css", DIST / "site.css")
     shutil.copytree(SITE / "assets", DIST / "assets")
+    for brand_asset in ("2am.webp", "owl-hero.webp", "owl-hero-blink.webp"):
+        if not (DIST / "assets/brand" / brand_asset).is_file():
+            sys.exit(f"missing canonical brand asset: assets/brand/{brand_asset}")
     # The hero URLs stay where they are published (README image, site.yml check). Both
     # files are written from the Gallery entry, so dist ships no separately run copy.
     (DIST / "assets/hero-spiral.json").write_text(json.dumps(hero, indent=2) + "\n")
