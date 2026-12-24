@@ -900,79 +900,21 @@
     const jArr = frame.j_abs;
     const iReArr = frame.i_re;
 
-    // Determine bounding box in world coordinates
-    let minX = Infinity, minY = Infinity, minZ = Infinity;
-    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    // Determine raw bounding box in world coordinates
+    let rawMinX = Infinity, rawMinY = Infinity, rawMinZ = Infinity;
+    let rawMaxX = -Infinity, rawMaxY = -Infinity, rawMaxZ = -Infinity;
     for (let k = 0; k < fils.length; k++) {
       const f = fils[k];
       const hw = f.width * 0.5, hh = f.height * 0.5;
       const pad = Math.max(hw, hh);
-      minX = Math.min(minX, f.start[0] - pad, f.end[0] - pad);
-      maxX = Math.max(maxX, f.start[0] + pad, f.end[0] + pad);
-      minY = Math.min(minY, f.start[1] - pad, f.end[1] - pad);
-      maxY = Math.max(maxY, f.start[1] + pad, f.end[1] + pad);
-      minZ = Math.min(minZ, f.start[2] - pad, f.end[2] - pad);
-      maxZ = Math.max(maxZ, f.start[2] + pad, f.end[2] + pad);
+      rawMinX = Math.min(rawMinX, f.start[0] - pad, f.end[0] - pad);
+      rawMaxX = Math.max(rawMaxX, f.start[0] + pad, f.end[0] + pad);
+      rawMinY = Math.min(rawMinY, f.start[1] - pad, f.end[1] - pad);
+      rawMaxY = Math.max(rawMaxY, f.start[1] + pad, f.end[1] + pad);
+      rawMinZ = Math.min(rawMinZ, f.start[2] - pad, f.end[2] - pad);
+      rawMaxZ = Math.max(rawMaxZ, f.start[2] + pad, f.end[2] + pad);
     }
-    const cx = (minX + maxX) * 0.5;
-    const cy = (minY + maxY) * 0.5;
-    const cz = (minZ + maxZ) * 0.5;
-    const spanXY = Math.max(maxX - minX, maxY - minY, 1e-12);
-    const spanZ = Math.max(maxZ - minZ, 1e-12);
-    const zBoost = state.zExaggerate ? 4.0 : 1.0;
-    const span = Math.max(spanXY, spanZ * zBoost, 1e-12);
-    const baseScale = (Math.min(W, H) * 0.68 * state.cam.zoom) / span;
-
-    const cosY = Math.cos(state.cam.yaw), sinY = Math.sin(state.cam.yaw);
-    const cosP = Math.cos(state.cam.pitch), sinP = Math.sin(state.cam.pitch);
-
-    function project(wx, wy, wz) {
-      const x0 = wx - cx;
-      const y0 = wy - cy;
-      const z0 = (wz - cz) * zBoost;
-      // Turntable around Z axis, then tilt by pitch
-      const rx = x0 * cosY - y0 * sinY;
-      const ry = x0 * sinY + y0 * cosY;
-      const sy = ry * sinP - z0 * cosP;
-      const depth = ry * cosP + z0 * sinP;
-      const persp = 1 + (depth / span) * 0.18;
-      return {
-        x: W * 0.5 + state.cam.panX + rx * baseScale * persp,
-        y: H * 0.5 + state.cam.panY + sy * baseScale * persp,
-        z: depth
-      };
-    }
-
-    // Subtle ground reference grid
-    ctx3d.strokeStyle = "rgba(35, 42, 54, 0.55)";
-    ctx3d.lineWidth = 1;
-    const gridN = 6;
-    for (let g = 0; g <= gridN; g++) {
-      const gx = minX + ((maxX - minX) * g) / gridN;
-      const a = project(gx, minY, minZ), b = project(gx, maxY, minZ);
-      ctx3d.beginPath(); ctx3d.moveTo(a.x, a.y); ctx3d.lineTo(b.x, b.y); ctx3d.stroke();
-      const gy = minY + ((maxY - minY) * g) / gridN;
-      const c = project(minX, gy, minZ), d = project(maxX, gy, minZ);
-      ctx3d.beginPath(); ctx3d.moveTo(c.x, c.y); ctx3d.lineTo(d.x, d.y); ctx3d.stroke();
-    }
-
-    // Min/max |J| for colormap
-    let jMin = Infinity, jMax = 0;
-    for (let k = 0; k < jArr.length; k++) {
-      const v = jArr[k];
-      if (v < jMin) jMin = v;
-      if (v > jMax) jMax = v;
-    }
-    if (!Number.isFinite(jMin)) jMin = 0;
-    const spread = jMax - jMin;
-    const normJ = (v) => {
-      if (jMax <= 0) return 0;
-      if (spread < jMax * 0.03) return 0.58; // near-uniform DC distribution
-      return Math.pow((v - jMin) / spread, 0.78);
-    };
-
-    document.getElementById("wb-jmin").textContent = fmtDensity(jMin);
-    document.getElementById("wb-jmax").textContent = fmtDensity(jMax);
+    const rawSpanXY = Math.max(rawMaxX - rawMinX, rawMaxY - rawMinY, 1e-12);
 
     // Reconstruct per-segment centerlines & cross-section spans to form water-tight
     // 45-degree mitered corners where two orthogonal planar segments meet.
@@ -1009,6 +951,7 @@
     }
 
     const segInfos = Array.from(segMap.values());
+    let maxSegW = 0;
     for (const s of segInfos) {
       const inv = 1 / s.areaSum;
       s.start = [s.sx * inv, s.sy * inv, s.sz * inv];
@@ -1019,12 +962,168 @@
       s.len = Math.hypot(dx, dy, dz) || 1e-12;
       s.dir = [dx / s.len, dy / s.len, dz / s.len];
       s.totalW = Math.max(0, s.uMax - s.uMin);
+      if (s.totalW > maxSegW) maxSegW = s.totalW;
       s.miterStart = null; // unit vector of neighbor pointing away from start node
       s.miterEnd = null;   // unit vector of neighbor pointing away from end node
     }
 
+    // Automatic visual cross-section magnification for ultra-slender nanoscale wires
+    // (active only when the larger minor bounding-box axis is < 3.5% of overall span;
+    // Presets 1, 2, and 3 remain at exact 1x scale).
+    const sortedSpans = [
+      Math.max(0, rawMaxX - rawMinX),
+      Math.max(0, rawMaxY - rawMinY),
+      Math.max(0, rawMaxZ - rawMinZ)
+    ].sort((a, b) => a - b);
+    const spanLong = Math.max(sortedSpans[2], 1e-12);
+    const minorMajor = sortedSpans[1];
+    let transverseBoost = 1;
+    if (minorMajor > 0 && minorMajor < spanLong * 0.035) {
+      let rawBoost = (spanLong / 18) / minorMajor;
+      if (segInfos.length > 1 && maxSegW > 0) {
+        let minSep = Infinity;
+        for (let i = 0; i < segInfos.length; i++) {
+          const ai = segInfos[i];
+          const amx = (ai.start[0] + ai.end[0]) * 0.5;
+          const amy = (ai.start[1] + ai.end[1]) * 0.5;
+          const amz = (ai.start[2] + ai.end[2]) * 0.5;
+          for (let j = i + 1; j < segInfos.length; j++) {
+            const bj = segInfos[j];
+            const rx = (bj.start[0] + bj.end[0]) * 0.5 - amx;
+            const ry = (bj.start[1] + bj.end[1]) * 0.5 - amy;
+            const rz = (bj.start[2] + bj.end[2]) * 0.5 - amz;
+            const along = rx * ai.dir[0] + ry * ai.dir[1] + rz * ai.dir[2];
+            const perp = Math.hypot(
+              rx - along * ai.dir[0],
+              ry - along * ai.dir[1],
+              rz - along * ai.dir[2]
+            );
+            if (perp > maxSegW * 0.5 && perp < minSep) minSep = perp;
+          }
+        }
+        if (Number.isFinite(minSep)) {
+          rawBoost = Math.min(rawBoost, (minSep * 0.72) / maxSegW);
+        }
+      }
+      if (rawBoost >= 1.6) {
+        transverseBoost = Math.round(rawBoost);
+      }
+    }
+
+    function visPoint(px, py, pz, sInfo) {
+      if (transverseBoost === 1 || !sInfo) return [px, py, pz];
+      const rx = px - sInfo.start[0];
+      const ry = py - sInfo.start[1];
+      const rz = pz - sInfo.start[2];
+      const along = rx * sInfo.dir[0] + ry * sInfo.dir[1] + rz * sInfo.dir[2];
+      const ax = sInfo.start[0] + along * sInfo.dir[0];
+      const ay = sInfo.start[1] + along * sInfo.dir[1];
+      const az = sInfo.start[2] + along * sInfo.dir[2];
+      return [
+        ax + (px - ax) * transverseBoost,
+        ay + (py - ay) * transverseBoost,
+        az + (pz - az) * transverseBoost
+      ];
+    }
+
+    for (const s of segInfos) {
+      const midZ = (s.start[2] + s.end[2]) * 0.5;
+      s.zTopVis = transverseBoost === 1 ? s.zTop : midZ + (s.zTop - midZ) * transverseBoost;
+    }
+
+    let minX = rawMinX, minY = rawMinY, minZ = rawMinZ;
+    let maxX = rawMaxX, maxY = rawMaxY, maxZ = rawMaxZ;
+    if (transverseBoost > 1) {
+      minX = Infinity; minY = Infinity; minZ = Infinity;
+      maxX = -Infinity; maxY = -Infinity; maxZ = -Infinity;
+      for (let k = 0; k < fils.length; k++) {
+        const f = fils[k];
+        const sInfo = segMap.get(f.segment);
+        const hw = f.width * 0.5 * transverseBoost;
+        const hh = f.height * 0.5 * transverseBoost;
+        const pad = Math.max(hw, hh);
+        const vs = visPoint(f.start[0], f.start[1], f.start[2], sInfo);
+        const ve = visPoint(f.end[0], f.end[1], f.end[2], sInfo);
+        minX = Math.min(minX, vs[0] - pad, ve[0] - pad);
+        maxX = Math.max(maxX, vs[0] + pad, ve[0] + pad);
+        minY = Math.min(minY, vs[1] - pad, ve[1] - pad);
+        maxY = Math.max(maxY, vs[1] + pad, ve[1] + pad);
+        minZ = Math.min(minZ, vs[2] - pad, ve[2] - pad);
+        maxZ = Math.max(maxZ, vs[2] + pad, ve[2] + pad);
+      }
+    }
+
+    const cx = (minX + maxX) * 0.5;
+    const cy = (minY + maxY) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+    const spanXY = Math.max(maxX - minX, maxY - minY, 1e-12);
+    const spanZ = Math.max(maxZ - minZ, 1e-12);
+    const zBoost = state.zExaggerate ? 4.0 : 1.0;
+    const span = Math.max(spanXY, spanZ * zBoost, 1e-12);
+    const baseScale = (Math.min(W, H) * 0.68 * state.cam.zoom) / span;
+
+    const cosY = Math.cos(state.cam.yaw), sinY = Math.sin(state.cam.yaw);
+    const cosP = Math.cos(state.cam.pitch), sinP = Math.sin(state.cam.pitch);
+
+    function project(wx, wy, wz) {
+      const x0 = wx - cx;
+      const y0 = wy - cy;
+      const z0 = (wz - cz) * zBoost;
+      // Turntable around Z axis, then tilt by pitch
+      const rx = x0 * cosY - y0 * sinY;
+      const ry = x0 * sinY + y0 * cosY;
+      const sy = ry * sinP - z0 * cosP;
+      const depth = ry * cosP + z0 * sinP;
+      const persp = 1 + (depth / span) * 0.18;
+      return {
+        x: W * 0.5 + state.cam.panX + rx * baseScale * persp,
+        y: H * 0.5 + state.cam.panY + sy * baseScale * persp,
+        z: depth
+      };
+    }
+
+    // Subtle ground reference grid (expanded laterally when viewing a 1-D wire)
+    let gridMinX = minX, gridMaxX = maxX, gridMinY = minY, gridMaxY = maxY;
+    if (transverseBoost > 1) {
+      const halfGridX = Math.max((maxX - minX) * 0.5, spanLong * 0.14);
+      const halfGridY = Math.max((maxY - minY) * 0.5, spanLong * 0.14);
+      gridMinX = cx - halfGridX;
+      gridMaxX = cx + halfGridX;
+      gridMinY = cy - halfGridY;
+      gridMaxY = cy + halfGridY;
+    }
+    ctx3d.strokeStyle = "rgba(35, 42, 54, 0.55)";
+    ctx3d.lineWidth = 1;
+    const gridN = 6;
+    for (let g = 0; g <= gridN; g++) {
+      const gx = gridMinX + ((gridMaxX - gridMinX) * g) / gridN;
+      const a = project(gx, gridMinY, minZ), b = project(gx, gridMaxY, minZ);
+      ctx3d.beginPath(); ctx3d.moveTo(a.x, a.y); ctx3d.lineTo(b.x, b.y); ctx3d.stroke();
+      const gy = gridMinY + ((gridMaxY - gridMinY) * g) / gridN;
+      const c = project(gridMinX, gy, minZ), d = project(gridMaxX, gy, minZ);
+      ctx3d.beginPath(); ctx3d.moveTo(c.x, c.y); ctx3d.lineTo(d.x, d.y); ctx3d.stroke();
+    }
+
+    // Min/max |J| for colormap
+    let jMin = Infinity, jMax = 0;
+    for (let k = 0; k < jArr.length; k++) {
+      const v = jArr[k];
+      if (v < jMin) jMin = v;
+      if (v > jMax) jMax = v;
+    }
+    if (!Number.isFinite(jMin)) jMin = 0;
+    const spread = jMax - jMin;
+    const normJ = (v) => {
+      if (jMax <= 0) return 0;
+      if (spread < jMax * 0.03) return 0.58; // near-uniform DC distribution
+      return Math.pow((v - jMin) / spread, 0.78);
+    };
+
+    document.getElementById("wb-jmin").textContent = fmtDensity(jMin);
+    document.getElementById("wb-jmax").textContent = fmtDensity(jMax);
+
     // Detect degree-2 orthogonal planar corners and record miter partner tangents
-    const nodeTol = Math.max(spanXY * 1e-6, 1e-11);
+    const nodeTol = Math.max(rawSpanXY * 1e-6, 1e-11);
     const endpoints = [];
     for (const s of segInfos) {
       endpoints.push({ seg: s, atEnd: false, pt: s.start });
@@ -1117,8 +1216,17 @@
         }
       }
 
-      const pStart = project(sx, sy, sz);
-      const pEnd = project(ex, ey, ez);
+      if (transverseBoost > 1) {
+        for (let ci = 0; ci < 4; ci++) {
+          rawStart[ci] = visPoint(rawStart[ci][0], rawStart[ci][1], rawStart[ci][2], sInfo);
+          rawEnd[ci] = visPoint(rawEnd[ci][0], rawEnd[ci][1], rawEnd[ci][2], sInfo);
+        }
+      }
+
+      const vStart = visPoint(sx, sy, sz, sInfo);
+      const vEnd = visPoint(ex, ey, ez, sInfo);
+      const pStart = project(vStart[0], vStart[1], vStart[2]);
+      const pEnd = project(vEnd[0], vEnd[1], vEnd[2]);
       filCenters[k] = {
         x: (pStart.x + pEnd.x) * 0.5,
         y: (pStart.y + pEnd.y) * 0.5,
@@ -1129,9 +1237,10 @@
 
       const tColor = normJ(jArr[k]);
       const filLen = Math.hypot(ex - sx, ey - sy, ez - sz);
+      const visFilW = f.width * transverseBoost;
       const nSub = fils.length > 450
         ? 1
-        : Math.min(8, Math.max(1, Math.ceil(filLen / Math.max(f.width * 3.0, spanXY * 0.14))));
+        : Math.min(8, Math.max(1, Math.ceil(filLen / Math.max(visFilW * 3.0, spanXY * 0.14))));
 
       let prevRing = rawStart.map((v) => project(v[0], v[1], v[2]));
       if (!(sInfo && sInfo.miterStart)) {
@@ -1227,9 +1336,42 @@
       ctx3d.closePath();
       ctx3d.stroke();
       ctx3d.setLineDash([]);
+
+      // Position .hole SLOT pill cleanly at the center of the unobstructed dark slot opening
+      // (between the overhead y = 1.5 mm trace crossing and the y = y2 return-current neck)
+      const hxMid = (h.x1 + h.x2) * 0.5;
+      const yOpen0 = h.y2 > 3.2e-3 ? Math.min(h.y2 * 0.45, 1.95e-3) : h.y1;
+      const yOpen1 = h.y2 > 3.2e-3 ? Math.max(yOpen0 + 0.5e-3, h.y2 - 0.45e-3) : h.y2;
+      const hyMid = (yOpen0 + yOpen1) * 0.5;
+      const pCenter = project(hxMid, hyMid, h.z);
+      const pOpen0 = project(hxMid, yOpen0, h.z);
+      const pOpen1 = project(hxMid, yOpen1, h.z);
+      const axisDx = pOpen1.x - pOpen0.x;
+      const axisDy = pOpen1.y - pOpen0.y;
+      const axisLen = Math.hypot(axisDx, axisDy);
+
+      const slotLabel = ".hole SLOT";
+      ctx3d.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const pillW = Math.ceil(ctx3d.measureText(slotLabel).width) + 10;
+      const pillH = 14;
+      let rot = 0;
+      if (axisLen >= pillW + 4) {
+        rot = Math.atan2(axisDy, axisDx);
+        if (rot > Math.PI * 0.5) rot -= Math.PI;
+        else if (rot < -Math.PI * 0.5) rot += Math.PI;
+      }
+
+      ctx3d.translate(pCenter.x, pCenter.y);
+      if (rot !== 0) ctx3d.rotate(rot);
+      ctx3d.fillStyle = "rgba(11, 14, 19, 0.94)";
+      ctx3d.strokeStyle = "rgba(255, 77, 77, 0.65)";
+      ctx3d.lineWidth = 1;
+      ctx3d.fillRect(-pillW * 0.5, -pillH * 0.5, pillW, pillH);
+      ctx3d.strokeRect(-pillW * 0.5, -pillH * 0.5, pillW, pillH);
       ctx3d.fillStyle = "#ff4d4d";
-      ctx3d.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
-      ctx3d.fillText(".hole SLOT", (hc[0].x + hc[2].x) * 0.5 - 28, (hc[0].y + hc[2].y) * 0.5);
+      ctx3d.textAlign = "center";
+      ctx3d.textBaseline = "middle";
+      ctx3d.fillText(slotLabel, 0, 0.5);
       ctx3d.restore();
     }
 
@@ -1249,7 +1391,7 @@
           if (jArr[fk] > peakSegJ) peakSegJ = jArr[fk];
         }
         if (peakSegJ < jMax * 0.12) continue;
-        const zLift = s.zTop + Math.max(spanZ * 0.04, 1e-9);
+        const zLift = s.zTopVis + Math.max(spanZ * (transverseBoost > 1 ? 0.08 : 0.04), 1e-9);
         const pA = project(s.start[0], s.start[1], zLift);
         const pB = project(s.end[0], s.end[1], zLift);
         const forward = iSum >= 0;
@@ -1271,6 +1413,37 @@
         ctx3d.lineTo(tipX - ux * 5.0 + uy * 3.0, tipY - uy * 5.0 - ux * 3.0);
         ctx3d.stroke();
       }
+      ctx3d.restore();
+    }
+
+    // Subtle HUD annotation when automatic transverse magnification is active
+    if (transverseBoost > 1) {
+      ctx3d.save();
+      ctx3d.font = "600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const pfx = "TRANSVERSE ";
+      const mag = `\u00d7${transverseBoost}`;
+      const sfx = " FOR LEGIBILITY";
+      const wPfx = ctx3d.measureText(pfx).width;
+      const wMag = ctx3d.measureText(mag).width;
+      const wSfx = ctx3d.measureText(sfx).width;
+      const boxW = Math.ceil(wPfx + wMag + wSfx + 16);
+      const boxH = 20;
+      const bx = 9;
+      const by = Math.max(42, H - 56);
+      ctx3d.fillStyle = "rgba(16, 20, 27, 0.92)";
+      ctx3d.strokeStyle = "#232a36";
+      ctx3d.lineWidth = 1;
+      ctx3d.fillRect(bx, by, boxW, boxH);
+      ctx3d.strokeRect(bx, by, boxW, boxH);
+      ctx3d.textBaseline = "middle";
+      ctx3d.textAlign = "left";
+      const ty = by + boxH * 0.5 + 0.5;
+      ctx3d.fillStyle = "#8d97a5";
+      ctx3d.fillText(pfx, bx + 8, ty);
+      ctx3d.fillStyle = "#3ee0e8";
+      ctx3d.fillText(mag, bx + 8 + wPfx, ty);
+      ctx3d.fillStyle = "#8d97a5";
+      ctx3d.fillText(sfx, bx + 8 + wPfx + wMag, ty);
       ctx3d.restore();
     }
   }
@@ -1558,23 +1731,33 @@
     document.getElementById("wb-xsec-meta").textContent =
       `${cells.length} cells · J_max/J_min = ${crowdRatio.toFixed(2)}× · δ = ${Number.isFinite(delta) ? fmtLength(delta) : "∞"}`;
 
+    const spanLabel = `span ${fmtLength(spanU)} \u00d7 ${fmtLength(spanV)}`;
     ctxXsec.fillStyle = "#8d97a5";
     ctxXsec.font = "10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
     ctxXsec.textAlign = "left";
-    ctxXsec.fillText(`span ${fmtLength(spanU)} × ${fmtLength(spanV)}`, 12, H - 6);
+    ctxXsec.fillText(spanLabel, 12, H - 7);
     if (Number.isFinite(delta) && delta * scU >= 4 && delta < spanU * 1.5) {
-      const barPx = Math.min(availW * 0.45, delta * scU);
-      const bx = W - 14 - barPx;
-      const by = H - 9;
-      ctxXsec.strokeStyle = "#3ee0e8";
-      ctxXsec.lineWidth = 1.6;
-      ctxXsec.beginPath();
-      ctxXsec.moveTo(bx, by - 3); ctxXsec.lineTo(bx, by);
-      ctxXsec.lineTo(bx + barPx, by); ctxXsec.lineTo(bx + barPx, by - 3);
-      ctxXsec.stroke();
-      ctxXsec.fillStyle = "#3ee0e8";
-      ctxXsec.textAlign = "right";
-      ctxXsec.fillText(`δ = ${fmtLength(delta)}`, bx - 6, by + 3);
+      const rightX = W - 18;
+      const deltaLabel = `\u03b4 = ${fmtLength(delta)}`;
+      const spanW = ctxXsec.measureText(spanLabel).width;
+      const labelW = ctxXsec.measureText(deltaLabel).width;
+      const maxBracketW = Math.min(availW * 0.36, rightX - (12 + spanW + 14 + labelW + 8));
+      const barPx = Math.max(6, Math.min(maxBracketW, delta * scU));
+      if (maxBracketW >= 6) {
+        const bx = rightX - barPx;
+        const by = H - 8;
+        ctxXsec.strokeStyle = "#3ee0e8";
+        ctxXsec.lineWidth = 1.6;
+        ctxXsec.beginPath();
+        ctxXsec.moveTo(bx, by - 3.5);
+        ctxXsec.lineTo(bx, by);
+        ctxXsec.lineTo(rightX, by);
+        ctxXsec.lineTo(rightX, by - 3.5);
+        ctxXsec.stroke();
+        ctxXsec.fillStyle = "#3ee0e8";
+        ctxXsec.textAlign = "right";
+        ctxXsec.fillText(deltaLabel, bx - 7, H - 7);
+      }
     }
   }
 
