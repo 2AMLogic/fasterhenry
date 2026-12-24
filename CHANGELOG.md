@@ -18,6 +18,8 @@ enforces this over every published document.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-24
+
 ### Added
 
 - **Faster multi-frequency dense sweeps** through a modal reduction of the
@@ -1027,7 +1029,8 @@ First release to crates.io.
 - `fasterhenry-cli` now takes the library from `[workspace.dependencies]` with
   both a `path` and a `version`, so the CLI crate is publishable.
 
-[Unreleased]: https://github.com/2AMLogic/fasterhenry/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/2AMLogic/fasterhenry/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/2AMLogic/fasterhenry/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/2AMLogic/fasterhenry/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/2AMLogic/fasterhenry/releases/tag/v0.1.1
 [0.1.0]: https://github.com/2AMLogic/fasterhenry/releases/tag/v0.1.0
