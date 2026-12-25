@@ -11,6 +11,13 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Entries
 
+### 2026-12-25
+
+- **PR #532**: chore(site): remove orphaned assets/favicon.svg left behind by the icon swap
+- **PR #531**: feat: support named ground planes in JSON problems
+- **Issue #529** (closed): Remove orphaned site/assets/favicon.svg left behind by the icon swap
+- **Issue #526** (closed): Let a JSON problem declare ground planes, so planes and conductivity models can be combined
+
 ### 2026-12-24
 
 - **PR #523**: chore: release 0.2.1
