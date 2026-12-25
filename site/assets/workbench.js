@@ -765,7 +765,7 @@
     document.getElementById("wb-st-mesh").textContent =
       `${p.counts.filaments} fil · ${p.counts.internal_meshes} loops · ${p.counts.ports}p`;
     document.getElementById("wb-st-time").textContent =
-      `${p.timing_ms.total_ms.toFixed(1)} ms`;
+      `${p.total_ms.toFixed(1)} ms`;
 
     if (state.preset === "busbar" && p.ports.length >= 2) {
       document.getElementById("wb-st-rlq").textContent =
