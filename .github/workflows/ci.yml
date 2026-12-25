@@ -413,6 +413,37 @@ jobs:
           } 2>&1 | tee target/spice-check.log
           ./tools/assert-gate-ran.sh target/spice-check.log \
             "ngspice stamp vs JSON: [12] ports checked" 2 "SPICE export ngspice comparisons"
+      # The broadband export from the modal reduction (#525): an AC sweep of
+      # both decks with every mode and with modes left out, a ramp transient
+      # of the one-port, and the single-frequency stamp as the negative
+      # control, which must fail the same band check.
+      - name: SPICE broadband export (ngspice AC band and transient)
+        run: |
+          set -euo pipefail
+          for deck in spiral twobar; do
+            for tol in 0 1e-3; do
+              cargo run -q -p fasterhenry-cli -- run "fasterhenry-cli/tests/data/$deck.inp" \
+                --freq 1e6 1e9 7 --json "target/$deck-band.json" \
+                --spice "target/$deck-stamp.cir" \
+                --spice-broadband "target/$deck-$tol.cir" --spice-band 1e6 1e9 --spice-tol "$tol"
+            done
+          done
+          check() { /tmp/pypeec-venv/bin/python tools/spice_broadband_check.py "$@"; }
+          {
+            for deck in spiral twobar; do
+              check ac "target/$deck-band.json" "target/$deck-0.cir" 1e-6
+              check ac "target/$deck-band.json" "target/$deck-1e-3.cir" 1e-3 --expect-dropped
+              check ac "target/$deck-band.json" "target/$deck-stamp.cir" 1e-3 --expect-fail
+            done
+            check tran target/spiral-0.cir
+            check tran target/spiral-1e-3.cir
+          } 2>&1 | tee target/spice-broadband-check.log
+          ./tools/assert-gate-ran.sh target/spice-broadband-check.log \
+            "ngspice broadband vs JSON: [12] ports" 4 "broadband SPICE AC comparisons"
+          ./tools/assert-gate-ran.sh target/spice-broadband-check.log \
+            "ngspice broadband negative control" 2 "broadband SPICE negative controls"
+          ./tools/assert-gate-ran.sh target/spice-broadband-check.log \
+            "ngspice broadband transient" 2 "broadband SPICE transients"
       # The ground-plane PyPEEC gates: the slotted-vs-solid differential
       # and the graded contact-region separation differential (issue #36),
       # on both solvers (contact terms cancel on each). Release mode, for

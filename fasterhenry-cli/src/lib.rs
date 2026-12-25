@@ -24,8 +24,8 @@ pub use problem::Problem;
 use std::path::Path;
 
 use fasterhenry::{
-    CurrentSolution, Filament, IterativeParams, IterativeSystem, MeshSystem, ModalReduction,
-    Solver, SolverChoice, SweepResult,
+    BroadbandCircuit, CurrentSolution, Filament, IterativeParams, IterativeSystem, MeshSystem,
+    ModalReduction, Solver, SolverChoice, SweepResult,
 };
 use num_complex::Complex;
 
@@ -281,6 +281,33 @@ pub fn assemble_system(problem: &Problem, choice: SolverChoice) -> Result<Assemb
         .map(|system| AssembledSystem::Dense(Box::new(system)))
     }
     .map_err(|error| error.to_string())
+}
+
+/// The broadband modal circuit of `problem` over `band_hz` within
+/// `tolerance` ([`MeshSystem::broadband_circuit`]), for
+/// `--spice-broadband`. Assembles its own system.
+///
+/// # Errors
+///
+/// A message: the problem does not assemble, it takes the matrix-free path
+/// (which has no modal reduction), or the circuit cannot be built.
+pub fn broadband_circuit(
+    problem: &Problem,
+    choice: SolverChoice,
+    band_hz: (f64, f64),
+    tolerance: f64,
+) -> Result<BroadbandCircuit, String> {
+    let no_matrix_free = "the matrix-free (iterative) solve path has no modal reduction; use the \
+                          dense path (--solver dense) if the problem is small enough for it";
+    if solver_for(problem, choice)? == Solver::Iterative {
+        return Err(no_matrix_free.to_string());
+    }
+    match assemble_system(problem, choice)? {
+        AssembledSystem::Dense(system) => system
+            .broadband_circuit(band_hz.0, band_hz.1, tolerance)
+            .map_err(|error| error.to_string()),
+        AssembledSystem::Iterative(_) => Err(no_matrix_free.to_string()),
+    }
 }
 
 /// The frequency list, assembled system and truncation warnings that every

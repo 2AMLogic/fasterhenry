@@ -26,10 +26,7 @@ fn two_port() -> MeshSystem {
         g.add_segment(SegmentDef::new(nodes[a], nodes[b], 1e-4, 35e-6, COPPER))
             .unwrap();
     }
-    let ports = [
-        Port::new(nodes[0], nodes[3]),
-        Port::new(nodes[4], nodes[5]),
-    ];
+    let ports = [Port::new(nodes[0], nodes[3]), Port::new(nodes[4], nodes[5])];
     MeshSystem::assemble(&g, &ports, &Discretization::uniform(4, 3)).unwrap()
 }
 
@@ -62,7 +59,10 @@ fn assert_passive(circuit: &ModeCircuit) {
 fn every_mode_reproduces_the_direct_impedance() {
     let system = two_port();
     let circuit = system.reduce().unwrap().mode_circuit();
-    assert_eq!(circuit.time_constants().len(), system.counts().internal_meshes);
+    assert_eq!(
+        circuit.time_constants().len(),
+        system.counts().internal_meshes
+    );
     let mut frequencies = vec![0.0];
     frequencies.extend((0..13).map(|i| 1e3 * 10f64.powf(0.53 * f64::from(i))));
     for f in frequencies {
@@ -81,7 +81,10 @@ fn a_cut_circuit_stays_within_the_request_between_its_samples() {
     for (fmin, fmax, tolerance) in [(0.0, 1e8, 1e-3), (1e5, 1e9, 1e-2), (1e6, 1e9, 1e-5)] {
         let built = system.broadband_circuit(fmin, fmax, tolerance).unwrap();
         let kept = built.circuit.time_constants().len();
-        assert!(kept < built.total_modes, "nothing left out at {tolerance:e}");
+        assert!(
+            kept < built.total_modes,
+            "nothing left out at {tolerance:e}"
+        );
         assert!(built.max_error <= tolerance);
         let low = fmin.max(1.0);
         // Irrational steps: none of these chose a mode.
@@ -126,7 +129,11 @@ fn a_mode_without_inductance_has_no_coupling_inductance() {
     assert_eq!(circuit.time_constants().len(), total);
     for i in [0, 1] {
         assert_eq!(circuit.time_constants()[i], 0.0);
-        assert!(circuit.coupling_inductance().row(i).iter().all(|&w| w == 0.0));
+        assert!(circuit
+            .coupling_inductance()
+            .row(i)
+            .iter()
+            .all(|&w| w == 0.0));
     }
     assert!(circuit
         .impedance(1e9)
