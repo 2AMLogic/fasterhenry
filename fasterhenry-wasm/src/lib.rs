@@ -81,21 +81,6 @@ pub struct FilamentBox {
     pub conductor: u32,
 }
 
-/// Stage wall-clock timings in milliseconds.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-pub struct TimingMs {
-    /// Partial-inductance matrix or pFFT operator setup time (ms).
-    pub inductance_ms: f64,
-    /// Total mesh assembly time including inductance setup (ms).
-    pub assembly_ms: f64,
-    /// Multi-frequency impedance sweep time (ms).
-    pub sweep_ms: f64,
-    /// Per-filament current density solve time across all frequencies (ms).
-    pub currents_ms: f64,
-    /// End-to-end solve wall time (ms).
-    pub total_ms: f64,
-}
-
 /// Per-frequency impedance matrix, filament current distribution, and SPICE stamp.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct FrequencyFrame {
@@ -128,8 +113,8 @@ pub struct SolvePayload {
     pub solver: Solver,
     /// Problem dimensions (nodes, segments, filaments, loops, ports).
     pub counts: Counts,
-    /// Stage timings in milliseconds.
-    pub timing_ms: TimingMs,
+    /// End-to-end solve wall time (ms).
+    pub total_ms: f64,
     /// Non-fatal deck parse or coupling-truncation warnings.
     pub warnings: Vec<String>,
     /// Resolved conductivity report when a temperature/nanoscale model ran.
@@ -266,7 +251,6 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
         .map(|s| subckt_name_from_path(Path::new(&format!("{s}.inp"))))
         .unwrap_or_else(|| FALLBACK_SUBCKT_NAME.to_owned());
 
-    let currents_start = Instant::now();
     let raw_filaments = system.filaments();
     let mut filament_boxes = Vec::with_capacity(raw_filaments.len());
     let mut by_frequency = Vec::with_capacity(frequencies.len());
@@ -330,8 +314,6 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
             spice_subckt,
         });
     }
-    let currents_ms = currents_start.elapsed().as_secs_f64() * 1e3;
-
     let mut cli_json = serde_json::to_value(&sweep_result).map_err(|e| e.to_string())?;
     if let Some(obj) = cli_json.as_object_mut() {
         obj.insert(
@@ -346,23 +328,11 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
         }
     }
 
-    let (inductance_ms, assembly_ms, sweep_ms) = match sweep_result.provenance.timing {
-        Some(t) => (t.inductance_s * 1e3, t.assembly_s * 1e3, t.solve_s * 1e3),
-        None => (0.0, 0.0, 0.0),
-    };
-    let timing_ms = TimingMs {
-        inductance_ms,
-        assembly_ms,
-        sweep_ms,
-        currents_ms,
-        total_ms: total_start.elapsed().as_secs_f64() * 1e3,
-    };
-
     Ok(SolvePayload {
         version: VERSION,
         solver: system.solver(),
         counts: sweep_result.provenance.counts,
-        timing_ms,
+        total_ms: total_start.elapsed().as_secs_f64() * 1e3,
         warnings,
         conductivity_report,
         ports: sweep_result.ports,
