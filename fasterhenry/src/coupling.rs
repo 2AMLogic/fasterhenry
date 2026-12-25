@@ -374,11 +374,14 @@ impl Coupling {
         })
     }
 
-    /// The one check an [`all_pairs`](Self::all_pairs) coupling needs: with
-    /// no declared pairs there is no name to look up and nothing to be
-    /// non-transitive, so only the tag count can be wrong — and resolving
-    /// would build a groups-squared table only to drop it.
-    fn check_segment_count(&self, segment_count: usize) -> Result<(), CouplingError> {
+    /// Checks only the number of group tags. This lets a caller limit tags
+    /// to declared segments before appending untagged segments that can
+    /// introduce the default group for [`Self::validate`].
+    ///
+    /// # Errors
+    ///
+    /// [`CouplingError::SegmentCountMismatch`] if there are too many tags.
+    pub fn check_segment_count(&self, segment_count: usize) -> Result<(), CouplingError> {
         if self.segment_groups.len() > segment_count {
             return Err(CouplingError::SegmentCountMismatch {
                 expected: segment_count,

@@ -16,7 +16,7 @@ use fasterhenry::{
     unit_excitation, ConductorPeak, Counts, Port, PowerBalance, Solver, SolverChoice, VERSION,
 };
 use fasterhenry_cli::inp::{self, ParseOptions};
-use fasterhenry_cli::materials::{self, Conductivity, ConductivityReport};
+use fasterhenry_cli::materials::{Conductivity, ConductivityReport};
 use fasterhenry_cli::spice::{subckt_name_from_path, write_spice_subckt, FALLBACK_SUBCKT_NAME};
 use fasterhenry_cli::{assemble_system, currents_block, currents_frequency_summary, Problem};
 use num_complex::Complex;
@@ -225,12 +225,9 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
         return Err("no ports: add at least one `.external` port to the deck".to_string());
     }
 
-    let conductivity_report = materials::apply_conductivity(&mut problem)?;
-
-    let filament_count = problem
-        .discretization
-        .filament_count(&problem.geometry)
-        .map_err(|e| e.to_string())?;
+    // Counted before the planes are built: a few bytes of JSON can ask for
+    // more bars than the module has memory for.
+    let filament_count = problem.resolved_filament_count()?;
     let max_filaments = req.max_filaments.unwrap_or(DEFAULT_MAX_FILAMENTS);
     if filament_count > max_filaments {
         return Err(format!(
@@ -240,6 +237,7 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
         ));
     }
 
+    let (problem, conductivity_report) = problem.resolved()?;
     let system = assemble_system(&problem, req.solver)?;
 
     warnings.extend(system.warnings());
@@ -379,6 +377,44 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
 mod tests {
     use super::*;
     use fasterhenry_cli::materials::{Assignment, Material};
+
+    #[test]
+    fn json_problem_meshes_planes_before_the_browser_cap() {
+        let problem: serde_json::Value =
+            serde_json::from_str(include_str!("../../fasterhenry-cli/tests/data/plane.json"))
+                .unwrap();
+        let solve = |cap| {
+            let request = serde_json::json!({"problem": problem, "max_filaments": cap});
+            serde_json::from_str::<serde_json::Value>(&solve_json_str(&request.to_string()))
+                .unwrap()
+        };
+        let refused = solve(37);
+        assert!(
+            refused["error"].as_str().unwrap().contains("38 filaments"),
+            "{refused}"
+        );
+        let solved = solve(38);
+        assert_eq!(solved["status"], "ok", "{solved}");
+        assert_eq!(solved["counts"]["segments"], 38);
+        assert_eq!(solved["filaments"].as_array().unwrap().len(), 38);
+    }
+
+    #[test]
+    fn oversized_plane_is_refused_before_it_is_built() {
+        let mut problem: serde_json::Value =
+            serde_json::from_str(include_str!("../../fasterhenry-cli/tests/data/plane.json"))
+                .unwrap();
+        problem["planes"][0]["nx"] = 400.into();
+        problem["planes"][0]["ny"] = 400.into();
+        // Only expansion can report this, so the cap error below shows that
+        // the planes were never expanded.
+        problem["plane_connections"][0]["equipotential"] = 7.into();
+        let request = serde_json::json!({ "problem": problem });
+        let response: serde_json::Value =
+            serde_json::from_str(&solve_json_str(&request.to_string())).unwrap();
+        let error = response["error"].as_str().unwrap();
+        assert!(error.contains("browser interactive cap"), "{error}");
+    }
 
     /// The `currents` block is the CLI's, for either path and either
     /// excitation — and whether the dense sweep is short enough to stay on
