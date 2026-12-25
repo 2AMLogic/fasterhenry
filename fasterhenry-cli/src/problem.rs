@@ -111,6 +111,29 @@ impl Problem {
         Ok((problem, report))
     }
 
+    /// The number of filaments [`Problem::resolved`]'s result discretizes
+    /// to, without building the planes' nodes and bars, so that a caller
+    /// with a filament budget can refuse a problem before allocating them.
+    pub fn resolved_filament_count(&self) -> Result<usize, String> {
+        let mut problem = Cow::Borrowed(self);
+        if self.conductivity.is_some() {
+            // Effective σ can change a skin-depth grid.
+            apply_conductivity(problem.to_mut())?;
+        }
+        let declared = problem
+            .discretization
+            .filament_count(&problem.geometry)
+            .map_err(|e| e.to_string())?;
+        // Each plane bar is one filament.
+        let bars: usize = self
+            .planes
+            .iter()
+            .zip(checked_meshes(&self.planes)?)
+            .map(|(named, mesh)| named.plane.live_bars(&mesh))
+            .sum();
+        Ok(declared.saturating_add(bars))
+    }
+
     fn expand_planes(&mut self) -> Result<(), String> {
         let declared = self.geometry.segment_count();
         self.coupling
@@ -136,8 +159,9 @@ impl Problem {
         // endpoints, and a raw port index cannot address a generated node.
         let mut nodes: Vec<_> = (0..self.geometry.nodes().len()).map(NodeId).collect();
         let mut geometry = self.geometry.clone();
-        for NamedPlane { name, plane } in &self.planes {
-            let mesh = checked_mesh(plane).map_err(|e| format!("plane '{name}': {e}"))?;
+        // Every plane is checked before any of them is built.
+        let meshes = checked_meshes(&self.planes)?;
+        for (NamedPlane { name, plane }, mesh) in self.planes.iter().zip(meshes) {
             let centres = plane
                 .build_into(&mut geometry)
                 .map_err(|e| format!("plane '{name}': {e}"))?;
@@ -192,11 +216,33 @@ impl Problem {
     }
 }
 
-// A small JSON input can request an arbitrarily large tensor product.
-// Bound both the initial edge allocation and the refined grid before
-// build_into allocates per-cell storage, including on wasm32.
+// A small JSON input can request an arbitrarily large tensor product, so the
+// cells of all planes together are limited. This bounds what meshing and
+// expanding the planes allocates, not what solving the result takes: a
+// caller with a memory budget checks `resolved_filament_count` first.
+const MAX_CELLS: usize = 1_000_000;
+
+fn checked_meshes(planes: &[NamedPlane]) -> Result<Vec<PlaneMesh>, String> {
+    let mut total = 0;
+    planes
+        .iter()
+        .map(|NamedPlane { name, plane }| {
+            let mesh = checked_mesh(plane).map_err(|e| format!("plane '{name}': {e}"))?;
+            // Each term is at most MAX_CELLS, so the sum cannot overflow.
+            total += mesh.nx() * mesh.ny();
+            if total > MAX_CELLS {
+                return Err(format!(
+                    "plane '{name}': the planes up to this one have {total} cells, exceeding the \
+                     {MAX_CELLS} cell limit for all planes together"
+                ));
+            }
+            Ok(mesh)
+        })
+        .collect()
+}
+
+// Bounds one plane's edge allocation and then its refined grid.
 fn checked_mesh(plane: &GroundPlane) -> Result<PlaneMesh, String> {
-    const MAX_CELLS: usize = 1_000_000;
     let check = |nx: usize, ny: usize| {
         if nx.saturating_mul(ny) > MAX_CELLS {
             return Err(format!(
@@ -310,6 +356,48 @@ mod tests {
         let text = serde_json::to_string(&problem).unwrap();
         assert!(text.contains("coupling"), "{text}");
         assert_eq!(serde_json::from_str::<Problem>(&text).unwrap(), problem);
+    }
+
+    fn plane_problem() -> Problem {
+        serde_json::from_str(include_str!("../tests/data/plane.json")).unwrap()
+    }
+
+    #[test]
+    fn filament_count_is_known_before_expansion() {
+        let mut problem = plane_problem();
+        problem.planes[0].plane.equipotentials =
+            serde_json::from_value(serde_json::json!([{"lo": [0, 0], "hi": [0.005, 0.003]}]))
+                .unwrap();
+        problem.discretization = Discretization::Uniform(Subdivision::new(3, 2));
+        let (resolved, _) = problem.resolved().unwrap();
+        assert_eq!(
+            problem.resolved_filament_count().unwrap(),
+            resolved
+                .discretization
+                .filament_count(&resolved.geometry)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn cell_limit_covers_all_planes_together() {
+        let mut problem = plane_problem();
+        problem.planes[0].plane.nx = 800;
+        problem.planes[0].plane.ny = 800;
+        // The contact band would otherwise coarsen the requested grid.
+        problem.planes[0].plane.contacts.clear();
+        let mut second = problem.planes[0].clone();
+        second.name = "second".into();
+        problem.planes.push(second);
+        for error in [
+            problem.resolved().unwrap_err(),
+            problem.resolved_filament_count().unwrap_err(),
+        ] {
+            assert!(
+                error.starts_with("plane 'second':") && error.contains("all planes together"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

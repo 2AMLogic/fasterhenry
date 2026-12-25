@@ -288,8 +288,11 @@ Each contact has `lo` and `hi` corners, `cells` giving two positive fine
 cell counts and `ratio` giving two growth factors of at least 1, in x, y
 order. Cells grow outwards up to the background spacing. A ratio of 1
 keeps that axis fine. Refinement extends in bands across the plane.
-The JSON reader limits each plane to 1,000,000 cells before and after
-refinement, counted before holes.
+The JSON reader limits all planes together to 1,000,000 cells after
+refinement, counted before holes. This limits the size of the meshed
+geometry, not the memory needed to solve it: a mesh well under the limit
+can still exceed the available memory. The browser build refuses a problem
+over its filament cap before building the planes.
 
 An equipotential has only `lo` and `hi`. All live cell centres in that
 rectangle, edges included, share a node at their mean position. Patches

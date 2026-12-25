@@ -24,7 +24,10 @@ enforces this over every published document.
   on wires (issue #526). [The input guide](https://github.com/2AMLogic/fasterhenry/blob/main/docs/input-format.md#planes)
   covers holes, graded contacts, equipotential patches and connections
   from ports and segments. Each plane bar uses one filament, the plane's
-  own conductivity and the default coupling group.
+  own conductivity and the default coupling group. All planes together are
+  limited to 1,000,000 cells. `GroundPlane::live_bars` and
+  `Problem::resolved_filament_count` count bars and filaments without
+  building the planes, and the browser build checks its cap that way.
 
 ### Changed
 

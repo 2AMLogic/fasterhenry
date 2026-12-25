@@ -1157,10 +1157,12 @@ impl GroundPlane {
         Ok(centres)
     }
 
-    /// Independent count of live bars (for the debug assertion above and
-    /// for tests): adjacent live cells that are not tied into the same
-    /// equipotential.
-    fn live_bars(&self, mesh: &PlaneMesh) -> usize {
+    /// The number of bars [`GroundPlane::build_into`] adds: one for each
+    /// pair of adjacent live cells that are not tied into the same
+    /// equipotential. `mesh` must be this plane's own
+    /// ([`GroundPlane::mesh`]). Counted without building any geometry.
+    #[must_use]
+    pub fn live_bars(&self, mesh: &PlaneMesh) -> usize {
         let ties = self.ties(mesh);
         let live = |i: usize, j: usize| !self.holed(mesh.centre(i, j), mesh.cell_bounds(i, j));
         let mut bars = 0;
