@@ -133,6 +133,7 @@ use crate::mesh::{MeshError, MeshMatrix, Port};
 use crate::pfft::PfftError;
 use crate::result::{Counts, Provenance, SweepResult, Timing};
 
+pub mod broadband;
 mod modal;
 use modal::{reduce_block, BlockReduction, ReductionBudget};
 

@@ -115,6 +115,7 @@ pub use iterative::{IterativeParams, IterativeSolution, IterativeSystem};
 pub use mesh::{MeshError, MeshMatrix, Port};
 pub use pfft::{GridSpacing, PfftError, PfftOperator, PfftParams, PfftStats};
 pub use result::{Counts, Provenance, SweepResult, Timing};
+pub use solve::broadband::{BroadbandCircuit, BroadbandError, ModeCircuit};
 pub use solve::{
     filament_resistance, skin_depth, solve, AxisGrading, Discretization, Grading, MeshSystem,
     ModalReduction, SkinDepthGrading, SolveError, Solver, SolverChoice, Subdivision,
