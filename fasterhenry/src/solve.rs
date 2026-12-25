@@ -125,7 +125,7 @@ use crate::dense::lu_solve;
 use crate::filament::{
     discretize, discretize_graded_per_axis, graded_surface_extent, DiscretizeError, Filament,
 };
-use crate::geometry::Geometry;
+use crate::geometry::{Geometry, Segment};
 use crate::inductance::{
     partial_inductance_matrix, partial_inductance_matrix_masked, KernelError, MU0,
 };
@@ -475,6 +475,15 @@ impl SkinDepthGrading {
         }
         self.max_per_axis
     }
+
+    fn grid(&self, segment: &Segment) -> AxisGrading {
+        AxisGrading::new(
+            self.count_for(segment.width, segment.sigma),
+            self.count_for(segment.height, segment.sigma),
+            self.ratio,
+            self.ratio,
+        )
+    }
 }
 
 /// How the segments of a geometry are cut into filaments.
@@ -520,6 +529,38 @@ impl Discretization {
         ))
     }
 
+    /// Keeps the grids on `geometry` and assigns `subdivision` to each of
+    /// `additional` segments appended to it. Skin-depth grids are resolved
+    /// using the original segments' conductivities.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::filament_count`] on the original geometry.
+    pub fn with_appended_segments(
+        &self,
+        geometry: &Geometry,
+        additional: usize,
+        subdivision: Subdivision,
+    ) -> Result<Self, SolveError> {
+        let count = geometry.segment_count();
+        self.validate(count)?;
+        let uniform = |mut list: Vec<Subdivision>| {
+            list.resize(count + additional, subdivision);
+            Self::PerSegment(list)
+        };
+        let graded = |mut list: Vec<AxisGrading>| {
+            list.resize(count + additional, subdivision.into());
+            Self::PerSegmentGraded(list)
+        };
+        Ok(match self {
+            Self::Uniform(s) => uniform(vec![*s; count]),
+            Self::PerSegment(list) => uniform(list.clone()),
+            Self::Graded(g) => graded(vec![AxisGrading::new(g.nw, g.nh, g.ratio, g.ratio); count]),
+            Self::PerSegmentGraded(list) => graded(list.clone()),
+            Self::SkinDepth(g) => graded(geometry.segments().map(|s| g.grid(&s)).collect()),
+        })
+    }
+
     /// How many filaments this discretization cuts `geometry` into, without
     /// cutting it: the sum of `nw·nh` over the segments.
     ///
@@ -545,7 +586,10 @@ impl Discretization {
             Self::Graded(g) => segment_count * (g.nw * g.nh),
             Self::SkinDepth(g) => geometry
                 .segments()
-                .map(|s| g.count_for(s.width, s.sigma) * g.count_for(s.height, s.sigma))
+                .map(|s| {
+                    let grid = g.grid(&s);
+                    grid.nw * grid.nh
+                })
                 .sum(),
         })
     }
@@ -1440,13 +1484,10 @@ pub(crate) fn discretize_geometry(
                 let g = &list[index];
                 discretize_graded_per_axis(&segment, g.nw, g.nh, g.width_ratio, g.height_ratio)
             }
-            Discretization::SkinDepth(g) => discretize_graded_per_axis(
-                &segment,
-                g.count_for(segment.width, segment.sigma),
-                g.count_for(segment.height, segment.sigma),
-                g.ratio,
-                g.ratio,
-            ),
+            Discretization::SkinDepth(g) => {
+                let grid = g.grid(&segment);
+                discretize_graded_per_axis(&segment, grid.nw, grid.nh, g.ratio, g.ratio)
+            }
         }
         .map_err(|source| SolveError::Discretize {
             segment: index,

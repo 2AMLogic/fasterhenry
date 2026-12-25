@@ -18,6 +18,20 @@ enforces this over every published document.
 
 ## [Unreleased]
 
+### Added
+
+- JSON problems can combine named ground planes with conductivity models
+  on wires (issue #526). [The input guide](https://github.com/2AMLogic/fasterhenry/blob/main/docs/input-format.md#planes)
+  covers holes, graded contacts, equipotential patches and connections
+  from ports and segments. Each plane bar uses one filament, the plane's
+  own conductivity and the default coupling group.
+
+### Changed
+
+- **Rust API break** for `fasterhenry_cli::Problem` struct literals. Add
+  `planes: vec![]` and `plane_connections: vec![]` for a problem without
+  plane declarations. Existing JSON documents and decks need no changes.
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

@@ -1240,6 +1240,44 @@ fn conductivity_model_is_echoed_in_the_json_result() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+#[test]
+fn plane_and_modeled_vias_match_the_echoed_sigma() {
+    let directory = scratch("plane-conductivity");
+    let solve = |doc: &serde_json::Value| {
+        std::fs::write(directory.join("plane.json"), doc.to_string()).unwrap();
+        let output = fasterhenry(
+            &directory,
+            &["run", "plane.json", "--currents", "plane.csv"],
+        );
+        assert!(output.status.success(), "{}", stderr(&output));
+        let mut result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        result["provenance"]["timing"] = serde_json::Value::Null;
+        result
+    };
+    let mut doc: serde_json::Value = serde_json::from_str(include_str!("data/plane.json")).unwrap();
+    doc["conductivity"] = serde_json::json!({
+        "temperature_k": 358.15, "reference_temperature_k": 293.15,
+        "segments": [{"material": "cu", "alpha_per_k": 0.003947}, null]
+    });
+    doc["discretization"] = serde_json::json!({"per_segment": [{"nw":2,"nh":1},{"nw":1,"nh":1}]});
+    doc["coupling"] =
+        serde_json::json!({"segment_groups": ["vias","vias"], "couples": [["vias",""]]});
+    let mut modeled = solve(&doc);
+    let report = modeled
+        .as_object_mut()
+        .unwrap()
+        .remove("conductivity")
+        .unwrap();
+    assert_eq!(report["segments"].as_array().unwrap().len(), 1);
+    let sigma = &report["segments"][0]["effective_sigma_s_per_m"];
+    assert!(sigma.as_f64().unwrap() < 5.8e7);
+    assert_eq!(modeled["provenance"]["counts"]["filaments"], 39);
+    doc["geometry"]["segments"][0]["sigma"] = sigma.clone();
+    doc.as_object_mut().unwrap().remove("conductivity");
+    assert_eq!(modeled, solve(&doc));
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
 /// Issue #295: a model the solve refuses is a named error on stderr with a
 /// nonzero exit and no result on stdout — here a Cu wire narrower than the
 /// mean free path, and an unknown material at parse time.

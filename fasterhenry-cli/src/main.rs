@@ -9,7 +9,6 @@
 
 use fasterhenry_cli::cli::{parse_excitation, Invocation, RunArgs};
 use fasterhenry_cli::inp::{decade_sweep, ParseOptions};
-use fasterhenry_cli::materials::apply_conductivity;
 use fasterhenry_cli::outputs::{validate_destinations, Destination};
 use fasterhenry_cli::spice::{subckt_name_from_path, write_spice_subckt};
 use fasterhenry_cli::{
@@ -68,7 +67,7 @@ fn main() -> anyhow::Result<()> {
     };
 
     let options = ParseOptions { fasthenry_compat };
-    let (mut problem, parse_warnings) =
+    let (problem, parse_warnings) =
         read_inputs_reporting_with(&input, options).map_err(|m| anyhow::anyhow!("{m}"))?;
     // A clause the deck states but that cannot touch the mesh (a hole or
     // contact wholly off its plane) is accepted, and said so on stderr.
@@ -80,7 +79,7 @@ fn main() -> anyhow::Result<()> {
         None => None,
     };
     let choice = solver.into();
-    let conductivity = apply_conductivity(&mut problem).map_err(|m| anyhow::anyhow!("{m}"))?;
+    let (problem, conductivity) = problem.resolved().map_err(|m| anyhow::anyhow!("{m}"))?;
     // Say so when the run leaves the default dense path: the two
     // paths differ in their approximations, so which one produced
     // the JSON on stdout is worth a line on stderr.

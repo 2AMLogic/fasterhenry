@@ -16,7 +16,7 @@ use fasterhenry::{
     unit_excitation, ConductorPeak, Counts, Port, PowerBalance, Solver, SolverChoice, VERSION,
 };
 use fasterhenry_cli::inp::{self, ParseOptions};
-use fasterhenry_cli::materials::{self, Conductivity, ConductivityReport};
+use fasterhenry_cli::materials::{Conductivity, ConductivityReport};
 use fasterhenry_cli::spice::{subckt_name_from_path, write_spice_subckt, FALLBACK_SUBCKT_NAME};
 use fasterhenry_cli::{assemble_system, currents_block, currents_frequency_summary, Problem};
 use num_complex::Complex;
@@ -225,7 +225,7 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
         return Err("no ports: add at least one `.external` port to the deck".to_string());
     }
 
-    let conductivity_report = materials::apply_conductivity(&mut problem)?;
+    let (problem, conductivity_report) = problem.resolved()?;
 
     let filament_count = problem
         .discretization
@@ -379,6 +379,27 @@ fn run_inner(req: SolveRequest) -> Result<SolvePayload, String> {
 mod tests {
     use super::*;
     use fasterhenry_cli::materials::{Assignment, Material};
+
+    #[test]
+    fn json_problem_meshes_planes_before_the_browser_cap() {
+        let problem: serde_json::Value =
+            serde_json::from_str(include_str!("../../fasterhenry-cli/tests/data/plane.json"))
+                .unwrap();
+        let solve = |cap| {
+            let request = serde_json::json!({"problem": problem, "max_filaments": cap});
+            serde_json::from_str::<serde_json::Value>(&solve_json_str(&request.to_string()))
+                .unwrap()
+        };
+        let refused = solve(37);
+        assert!(
+            refused["error"].as_str().unwrap().contains("38 filaments"),
+            "{refused}"
+        );
+        let solved = solve(38);
+        assert_eq!(solved["status"], "ok", "{solved}");
+        assert_eq!(solved["counts"]["segments"], 38);
+        assert_eq!(solved["filaments"].as_array().unwrap().len(), 38);
+    }
 
     /// The `currents` block is the CLI's, for either path and either
     /// excitation — and whether the dense sweep is short enough to stay on

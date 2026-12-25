@@ -10,9 +10,9 @@ document named `problem.inp` is parsed as a deck and fails with a deck
 syntax error, not a JSON one. Name it `.json` (or anything that is not
 `.inp`/`.fh`).
 
-Both spellings produce the same `Problem` value — a deck is converted into one
-after parsing — so the deck dialect is not a different data model, just a
-different surface. For the deck, see
+Both formats produce a `Problem`. Decks expand planes during parsing. JSON
+retains the plane declarations until the solver prepares the geometry.
+For the deck, see
 [`fasthenry-compat.md`](fasthenry-compat.md); for what comes back out, see
 [`output-formats.md`](output-formats.md).
 
@@ -21,29 +21,27 @@ different surface. For the deck, see
 
 ## The document
 
-A problem document is a JSON object with six keys:
+A problem document is a JSON object with four required keys and four optional keys.
 
 | key | type | required | meaning |
 |---|---|---|---|
 | `geometry` | object | **yes** | the nodes and the segments connecting them |
+| `planes` | array | no — defaults to `[]` | named rectangular ground planes |
+| `plane_connections` | array | no — defaults to `[]` | declared nodes to connect to a plane |
 | `ports` | array | **yes** | terminal pairs, in the row/column order of the result matrix |
-| `discretization` | tagged object | **yes** | how each segment is cut into filaments |
+| `discretization` | tagged object | **yes** | how each declared segment is cut into filaments |
 | `coupling` | object | no — defaults to coupling every pair | which conductor groups are magnetically coupled |
 | `frequencies_hz` | array of number | **yes** | the frequency sweep, hertz |
 | `conductivity` | object | no — defaults to no model | an optional temperature- and size-effect model that replaces assigned segments' `sigma` with an effective conductivity |
 
-**Unknown keys at this level are rejected** — a typo is an error, not a
-silently ignored field. The same holds everywhere else in the document: in
-`geometry`, for each node and segment, in `coupling`, inside a port object
-(see [`ports`](#ports)), inside every `discretization` payload (see
-[Discretization](#discretization) below), and in `conductivity` and in each
-of its assignment objects (see [`conductivity`](#conductivity) below). A
-stray key anywhere is rejected, with the offending key named in the error.
+**Unknown keys are rejected throughout the document**, including nested
+objects such as holes, contacts and conductivity assignments. A spelling
+error can also leave a required field missing. The parser reports the
+unknown key or the missing field.
 
-`coupling` and `conductivity` are the optional keys. `coupling` is left out
-again when a problem is serialized back to JSON if it carries no group tags
-and truncates nothing, and `conductivity` when the problem has no model — so
-a document written before either key existed round-trips unchanged.
+Serialization omits empty `planes` and `plane_connections` arrays, `coupling`
+when it carries no group tags and truncates nothing, and `conductivity`
+when the problem has no model. Older documents round-trip unchanged.
 
 An empty `"geometry": {}` parses — both of its keys default to empty — as do
 empty `ports` and `frequencies_hz` arrays. Such a document is rejected by the
@@ -74,8 +72,9 @@ A point where segments begin, end, and join.
 |---|---|---|---|
 | `x`, `y`, `z` | number | **yes** | coordinates, metres |
 
-Two segments meet because they name the **same node index** — that, and only
-that, is what records a connection.
+Two segments meet at a shared **node index**. A
+[`plane_connections`](#plane_connections) entry can also join nodes to
+the same plane cell or patch. Equal coordinates alone do not connect nodes.
 
 ### `segments[]`
 
@@ -122,8 +121,9 @@ naming the key you wrote, not the one you meant.
 
 ## `discretization`
 
-Exactly one key, naming the scheme; its value is the payload. The five
-schemes are:
+Use exactly one key to name the scheme. Its value sets the filament grid
+for the segments in `geometry.segments`. Generated [plane bars](#planes)
+always use one filament each.
 
 | key | payload | meaning |
 |---|---|---|
@@ -259,23 +259,70 @@ effect, is assigned with:
 - `material` is strict at parse time: `"al"` is an error naming it, as is a
   typo in any other key of this section.
 
-## Ground planes are not expressible in JSON
+## `planes`
 
-**A ground plane cannot be declared in a JSON problem document.** There is no
-`planes` key, and the plane specification type carries no JSON
-representation at all — its extent, cell counts, holes, contact regions and
-equipotentials have no serialized form.
+Each entry describes a horizontal, rectangular `GroundPlane`. All coordinates
+and lengths are in metres. The [via example](#a-via-and-a-ground-plane)
+combines a plane with a conductivity model.
 
-An *already-meshed* plane is representable, because a meshed plane is only
-nodes and segments, but writing one out by hand is impractical. To use a
-ground plane, either:
+| field | meaning |
+|---|---|
+| `name` | unique, nonblank, case-sensitive string |
+| `lo`, `hi` | lower and upper corners of the footprint, each `[x, y]` |
+| `z_top`, `thickness` | top surface and positive thickness extending down from it |
+| `nx`, `ny` | positive integer background cell counts along x and y |
+| `sigma` | positive conductivity in S/m, used by every bar of this plane |
+| `holes` | optional array of cells to remove by shape |
+| `contacts` | optional array of locally refined rectangles |
+| `equipotentials` | optional array of rectangles whose live cells are shorted together |
 
-- write an `.inp` deck and use `G` with `.hole` / `.contact` — see
-  [`fasthenry-compat.md`](fasthenry-compat.md) § "Ground planes"; a deck's
-  plane is expanded into ordinary nodes and segments while it is parsed, so
-  it never needs a JSON form; or
-- build the problem through the library API with
-  `fasterhenry::plane::GroundPlane`.
+The three optional arrays default to empty. Each hole has one shape key.
+
+| example | cells removed |
+|---|---|
+| `{"rect":{"lo":[0,0],"hi":[0.002,0.001]}}` | centres strictly inside the rectangle |
+| `{"point":{"at":[0.001,0.002]}}` | every cell containing the point, including shared edges and corners |
+| `{"circle":{"centre":[0.002,0.001],"radius":0.0005}}` | centres within or on the circle, with a nonnegative radius |
+
+Each contact has `lo` and `hi` corners, `cells` giving two positive fine
+cell counts and `ratio` giving two growth factors of at least 1, in x, y
+order. Cells grow outwards up to the background spacing. A ratio of 1
+keeps that axis fine. Refinement extends in bands across the plane.
+The JSON reader limits each plane to 1,000,000 cells before and after
+refinement, counted before holes.
+
+An equipotential has only `lo` and `hi`. All live cell centres in that
+rectangle, edges included, share a node at their mean position. Patches
+that share a cell merge. A contact refines the grid independently of
+these electrical connections.
+
+The solver appends plane nodes and bars in plane order after the declared
+geometry. Each bar joins adjacent live cells and uses **one filament**
+and the default coupling group `""`. All five discretization schemes apply
+only to declared segments. Size `per_segment`, `per_segment_graded` and
+`conductivity.segments` to `geometry.segments` alone. Likewise,
+`coupling.segment_groups` can tag at most those segments. To couple a
+group named `"vias"` to the plane under truncation, include `["vias", ""]`
+in `coupling.couples`.
+
+## `plane_connections`
+
+Each entry binds a zero-based `geometry.nodes` index to one named plane.
+All segment ends and port terminals using that node follow the connection.
+Each node can have at most one entry. Node indices in input ports and
+segments always refer to declared nodes. The result reports resolved port terminals
+and includes the generated bars in counts and current output.
+
+- `{"node":1,"plane":"ground"}` uses node 1's coordinates. The point must
+  lie within the footprint and thickness, including their boundaries,
+  and touch at least one live cell. A point in a removed cell is an error.
+  Valid points snap to the nearest live cell centre in x and y, as in a deck.
+- `{"node":2,"plane":"ground","equipotential":0}` selects the first patch
+  on that plane regardless of node 2's coordinates. The index must exist
+  and the patch must cover at least one live cell centre.
+
+The declared geometry must be valid before snapping. A connection that
+collapses a segment to zero length also fails when the mesh is built.
 
 ## A minimal example
 
@@ -352,6 +399,42 @@ the sense segment is given an explicit cross-section orientation:
 }
 ```
 
-Both examples above are extracted from this file and parsed as problem
-documents by a test (`fasterhenry-cli/tests/input_format_doc.rs`), so they
-cannot drift away from the schema.
+## A via and a ground plane
+
+Current enters the top of a copper via at node 0, flows into the plane
+at node 1 and leaves through a shorted patch at node 2. The temperature
+model applies to the via alone.
+
+```json
+{
+  "geometry": {
+    "nodes": [
+      { "x": 0.001, "y": 0.001, "z": 0.0005 },
+      { "x": 0.001, "y": 0.001, "z": 0 },
+      { "x": 0.009, "y": 0.005, "z": 0 }
+    ],
+    "segments": [{ "a": 0, "b": 1, "width": 2e-4, "height": 2e-4, "sigma": 5.8e7 }]
+  },
+  "planes": [{
+    "name": "ground", "lo": [0, 0], "hi": [0.01, 0.006],
+    "z_top": 0, "thickness": 3.5e-5, "nx": 5, "ny": 3, "sigma": 5.8e7,
+    "holes": [{ "point": { "at": [0.001, 0.005] } }],
+    "contacts": [{ "lo": [0, 0], "hi": [0.002, 0.002], "cells": [2, 2], "ratio": [2, 2] }],
+    "equipotentials": [{ "lo": [0.006, 0.004], "hi": [0.01, 0.006] }]
+  }],
+  "plane_connections": [
+    { "node": 1, "plane": "ground" },
+    { "node": 2, "plane": "ground", "equipotential": 0 }
+  ],
+  "ports": [{ "positive": 0, "negative": 2 }],
+  "discretization": { "per_segment": [{ "nw": 2, "nh": 2 }] },
+  "conductivity": {
+    "temperature_k": 358.15, "reference_temperature_k": 293.15,
+    "segments": [{ "material": "cu", "alpha_per_k": 0.003947 }]
+  },
+  "frequencies_hz": [0, 1e6]
+}
+```
+
+`fasterhenry-cli/tests/input_format_doc.rs` extracts and solves all three
+examples from this file.

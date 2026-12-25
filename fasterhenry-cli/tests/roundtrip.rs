@@ -127,6 +127,8 @@ fn spice_subcircuit_stamps_r_and_l() {
     .unwrap();
     let coupled = fasterhenry_cli::Problem {
         geometry,
+        planes: vec![],
+        plane_connections: vec![],
         ports: vec![
             Port::new(NodeId(0), NodeId(1)),
             Port::new(NodeId(2), NodeId(3)),

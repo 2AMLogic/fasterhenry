@@ -140,6 +140,7 @@
 //! tie node itself — a deck naming a *contact area* rather than a point —
 //! asks [`GroundPlane::equipotential_node`] for it.
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::geometry::{Geometry, GeometryError, Node, NodeId, SegmentDef};
@@ -209,7 +210,8 @@ use crate::geometry::{Geometry, GeometryError, Node, NodeId, SegmentDef};
 /// assert!(live[4][0].is_some()); // centre (9 mm, 1 mm): below it
 /// # Ok::<(), fasterhenry::plane::PlaneError>(())
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
 pub enum Hole {
     /// An axis-aligned rectangle: removes every cell whose **centre**
@@ -278,7 +280,8 @@ impl Hole {
 /// `ratio` each until they reach the background cell. See the [module
 /// documentation](self#graded-contact-regions) for the tensor-product
 /// consequence and the cell-count formula.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ContactRegion {
     /// Lower corner `(x, y)` in plane coordinates, metres.
     pub lo: [f64; 2],
@@ -346,7 +349,8 @@ impl ContactRegion {
 /// edge would quietly shrink the patch the deck asked for.) See the [module
 /// documentation](self#equipotential-contacts) for what the tie does to the
 /// mesh, and [`GroundPlane::equipotential_node`] for the node it produces.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Equipotential {
     /// Lower corner `(x, y)` in plane coordinates, metres.
     pub lo: [f64; 2],
@@ -382,7 +386,8 @@ impl Equipotential {
 }
 
 /// A ground plane specification: extent, discretization, holes, contacts.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GroundPlane {
     /// Lower corner of the footprint, metres.
     pub lo: [f64; 2],
@@ -402,12 +407,15 @@ pub struct GroundPlane {
     /// Holes cut into the mesh (x/y in plane coordinates); see [`Hole`] for
     /// each shape's removal rule, and for the way an arbitrary per-cell rule
     /// composes from [`GroundPlane::mesh`] and [`Hole::Point`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub holes: Vec<Hole>,
     /// Locally refined contact regions (x/y in plane coordinates).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contacts: Vec<ContactRegion>,
     /// Patches tied to one node each (x/y in plane coordinates); see
     /// [`Equipotential`] and the [module
     /// documentation](self#equipotential-contacts).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub equipotentials: Vec<Equipotential>,
 }
 

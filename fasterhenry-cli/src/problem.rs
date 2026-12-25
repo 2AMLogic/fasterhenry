@@ -1,16 +1,44 @@
-//! The JSON problem document: geometry, ports, discretization, an optional
+//! The JSON problem document: geometry, planes, ports, discretization, an optional
 //! conductivity model, and the frequency sweep that [`crate::run`] needs —
 //! independent of whether it was read from a `.inp` deck or a JSON document
 //! directly.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use fasterhenry::coupling::Coupling;
-use fasterhenry::geometry::Geometry;
-use fasterhenry::mesh::Port;
-use fasterhenry::solve::Discretization;
+use fasterhenry::geometry::{Geometry, NodeId};
+use fasterhenry::mesh::{MeshError, Port};
+use fasterhenry::plane::{GroundPlane, Hole, PlaneMesh};
+use fasterhenry::solve::{Discretization, Subdivision};
 use serde::{Deserialize, Serialize};
 
 use crate::inp::Deck;
-use crate::materials::Conductivity;
+use crate::materials::{apply_conductivity, Conductivity, ConductivityReport};
+
+/// A ground plane named by [`PlaneConnection::plane`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedPlane {
+    /// Unique within a problem.
+    pub name: String,
+    /// The footprint, material and mesh specification, in SI units.
+    #[serde(flatten)]
+    pub plane: GroundPlane,
+}
+
+/// Connect every segment and port using a declared node to a plane.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaneConnection {
+    /// Index in the document's geometry.
+    pub node: NodeId,
+    /// Name of the plane to connect to.
+    pub plane: String,
+    /// Zero-based patch index. Omit to attach at the node's coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equipotential: Option<usize>,
+}
 
 /// A complete input to [`crate::run`]: geometry, ports, filament
 /// discretization, and the frequency sweep, all in SI units (metres,
@@ -18,14 +46,19 @@ use crate::materials::Conductivity;
 ///
 /// This is exactly the shape a JSON problem document deserializes to
 /// (unknown fields are rejected, matching [`Geometry`]'s own strictness); a
-/// `.inp` deck converts into one via [`From<Deck>`]. `coupling` and
-/// `conductivity` are the optional keys: the first defaults to coupling
-/// every pair, the second to no conductivity model at all.
+/// `.inp` deck converts into one via [`From<Deck>`], with any ground
+/// planes already meshed into its geometry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Problem {
     /// Nodes and segments.
     pub geometry: Geometry,
+    /// Ground planes meshed after the declared nodes and segments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub planes: Vec<NamedPlane>,
+    /// Declared nodes that alias a plane cell or equipotential.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plane_connections: Vec<PlaneConnection>,
     /// Ports at which the impedance is extracted, in the order of the rows
     /// and columns of the result.
     pub ports: Vec<Port>,
@@ -50,12 +83,181 @@ impl From<Deck> for Problem {
     fn from(deck: Deck) -> Self {
         Self {
             geometry: deck.geometry,
+            planes: vec![],
+            plane_connections: vec![],
             ports: deck.ports,
             discretization: deck.discretization,
             coupling: deck.coupling,
             conductivity: None,
             frequencies_hz: deck.frequencies,
         }
+    }
+}
+
+impl Problem {
+    /// Resolves conductivity on the declared segments, then meshes the planes.
+    /// The returned problem can be counted and assembled directly, with no
+    /// model or planes left to apply again. Plain problems are borrowed.
+    pub fn resolved(&self) -> Result<(Cow<'_, Self>, Option<ConductivityReport>), String> {
+        let mut problem = Cow::Borrowed(self);
+        let report = if self.conductivity.is_some() {
+            apply_conductivity(problem.to_mut())?
+        } else {
+            None
+        };
+        if !self.planes.is_empty() || !self.plane_connections.is_empty() {
+            problem.to_mut().expand_planes()?;
+        }
+        Ok((problem, report))
+    }
+
+    fn expand_planes(&mut self) -> Result<(), String> {
+        let declared = self.geometry.segment_count();
+        self.coupling
+            .check_segment_count(declared)
+            .map_err(|e| e.to_string())?;
+        let mut connections = HashMap::new();
+        for plane in &self.planes {
+            if plane.name.trim().is_empty() {
+                return Err("plane name cannot be empty".into());
+            }
+            if connections.insert(&plane.name, Vec::new()).is_some() {
+                return Err(format!("duplicate plane name '{}'", plane.name));
+            }
+        }
+        for connection in &self.plane_connections {
+            connections
+                .get_mut(&connection.plane)
+                .ok_or_else(|| format!("unknown plane '{}'", connection.plane))?
+                .push(connection);
+        }
+
+        // Keep declared indices stable. Only explicit connections redirect
+        // endpoints, and a raw port index cannot address a generated node.
+        let mut nodes: Vec<_> = (0..self.geometry.nodes().len()).map(NodeId).collect();
+        let mut geometry = self.geometry.clone();
+        for NamedPlane { name, plane } in &self.planes {
+            let mesh = checked_mesh(plane).map_err(|e| format!("plane '{name}': {e}"))?;
+            let centres = plane
+                .build_into(&mut geometry)
+                .map_err(|e| format!("plane '{name}': {e}"))?;
+            for connection in &connections[name] {
+                let id = connection.node;
+                let node = self
+                    .geometry
+                    .node(id)
+                    .ok_or_else(|| format!("plane '{name}': unknown declared node {}", id.0))?;
+                if nodes[id.0] != id {
+                    return Err(format!("node {} has multiple plane connections", id.0));
+                }
+                nodes[id.0] = connection
+                    .attach(plane, &mesh, &centres, [node.x, node.y, node.z])
+                    .map_err(|e| format!("plane '{name}', node {}: {e}", id.0))?;
+            }
+        }
+        for (port, terminals) in self.ports.iter_mut().enumerate() {
+            for id in [&mut terminals.positive, &mut terminals.negative] {
+                *id = *nodes.get(id.0).ok_or_else(|| {
+                    MeshError::UnknownPortNode {
+                        port,
+                        node: id.0,
+                        node_count: nodes.len(),
+                    }
+                    .to_string()
+                })?;
+            }
+        }
+        self.discretization = self
+            .discretization
+            .with_appended_segments(
+                &self.geometry,
+                geometry.segment_count() - declared,
+                Subdivision::SINGLE,
+            )
+            .map_err(|e| e.to_string())?;
+        if !self.plane_connections.is_empty() {
+            let mut segments = geometry.segment_defs().to_vec();
+            for segment in &mut segments[..declared] {
+                segment.a = nodes[segment.a.0];
+                segment.b = nodes[segment.b.0];
+            }
+            // Snapping can collapse a segment or invalidate its width direction.
+            geometry = Geometry::from_parts(geometry.nodes().to_vec(), segments)
+                .map_err(|e| format!("after connecting to a plane: {e}"))?;
+        }
+        self.geometry = geometry;
+        self.planes.clear();
+        self.plane_connections.clear();
+        Ok(())
+    }
+}
+
+// A small JSON input can request an arbitrarily large tensor product.
+// Bound both the initial edge allocation and the refined grid before
+// build_into allocates per-cell storage, including on wasm32.
+fn checked_mesh(plane: &GroundPlane) -> Result<PlaneMesh, String> {
+    const MAX_CELLS: usize = 1_000_000;
+    let check = |nx: usize, ny: usize| {
+        if nx.saturating_mul(ny) > MAX_CELLS {
+            return Err(format!(
+                "{nx} by {ny} mesh exceeds the {MAX_CELLS} cell limit"
+            ));
+        }
+        Ok(())
+    };
+    check(plane.nx, plane.ny)?;
+    if plane.thickness <= 0.0 || plane.sigma <= 0.0 {
+        return Err("thickness and sigma must be positive".into());
+    }
+    for hole in &plane.holes {
+        if matches!(hole, Hole::Circle { radius, .. } if *radius < 0.0) {
+            return Err("circle hole radius must be nonnegative".into());
+        }
+    }
+    let mesh = plane.mesh().map_err(|e| e.to_string())?;
+    check(mesh.nx(), mesh.ny())?;
+    Ok(mesh)
+}
+
+impl PlaneConnection {
+    fn attach(
+        &self,
+        plane: &GroundPlane,
+        mesh: &PlaneMesh,
+        centres: &[Vec<Option<NodeId>>],
+        point: [f64; 3],
+    ) -> Result<NodeId, String> {
+        if let Some(index) = self.equipotential {
+            if index >= plane.equipotentials.len() {
+                return Err(format!("equipotential index {index} is out of range"));
+            }
+            return plane
+                .equipotential_node(centres, index)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("equipotential {index} covers no live cell"));
+        }
+        if !plane.contains(point, 0.0) {
+            return Err(format!(
+                "point {point:?} outside the plane footprint or thickness"
+            ));
+        }
+        // attach alone snaps across holes. On a shared edge any adjacent
+        // live cell suffices, then the deck's nearest-centre rule applies.
+        let live = centres
+            .iter()
+            .zip(mesh.x_edges().windows(2))
+            .any(|(column, x)| {
+                x[0] <= point[0]
+                    && point[0] <= x[1]
+                    && column
+                        .iter()
+                        .zip(mesh.y_edges().windows(2))
+                        .any(|(node, y)| node.is_some() && y[0] <= point[1] && point[1] <= y[1])
+            });
+        if !live {
+            return Err(format!("point {point:?} lies in a removed cell"));
+        }
+        plane.attach(centres, point).map_err(|e| e.to_string())
     }
 }
 
@@ -68,6 +270,8 @@ mod tests {
 
     fn sample() -> Problem {
         Problem {
+            planes: vec![],
+            plane_connections: vec![],
             geometry: Geometry::from_parts(
                 vec![Node::new(0.0, 0.0, 0.0), Node::new(1e-3, 0.0, 0.0)],
                 vec![SegmentDef::new(NodeId(0), NodeId(1), 1e-4, 3.5e-5, 5.8e7)],
@@ -96,6 +300,10 @@ mod tests {
     fn coupling_round_trips_and_the_default_is_omitted() {
         let text = serde_json::to_string(&sample()).unwrap();
         assert!(!text.contains("coupling"), "{text}");
+        assert!(
+            !text.contains("planes") && !text.contains("plane_connections"),
+            "{text}"
+        );
 
         let mut problem = sample();
         problem.coupling = Coupling::truncated(vec!["board".to_owned()]);

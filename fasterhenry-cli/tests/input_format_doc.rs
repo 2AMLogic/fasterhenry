@@ -44,7 +44,7 @@ fn json_blocks(text: &str) -> Vec<String> {
 /// The count both tests below assert against, so that a dropped fence or a
 /// renamed heading fails loudly here instead of letting either test pass
 /// vacuously over zero blocks.
-const EXPECTED_BLOCKS: usize = 2;
+const EXPECTED_BLOCKS: usize = 3;
 
 #[test]
 fn the_document_still_contains_its_examples() {
@@ -118,7 +118,7 @@ fn the_first_example_is_the_minimal_one() {
 /// rejected everywhere in a problem document — at the top level, in
 /// `geometry`, in each node and segment, in each port, in `coupling`, in
 /// every `discretization` payload, and in `conductivity` and each of its
-/// assignment objects.
+/// assignment objects. The plane-specific cases are covered in `planes.rs`.
 ///
 /// Every member of that boundary is load-bearing prose, so pin every member,
 /// not a sample of it. An earlier revision of this test pinned only the

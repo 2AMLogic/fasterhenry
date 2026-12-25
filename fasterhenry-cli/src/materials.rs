@@ -609,6 +609,8 @@ mod tests {
     /// that declares the conductivity model `model`.
     fn modeled(width: f64, height: f64, sigma: f64, model: Conductivity) -> Problem {
         Problem {
+            planes: vec![],
+            plane_connections: vec![],
             geometry: Geometry::from_parts(
                 vec![Node::new(0.0, 0.0, 0.0), Node::new(1e-5, 0.0, 0.0)],
                 vec![SegmentDef::new(NodeId(0), NodeId(1), width, height, sigma)],

@@ -23,7 +23,6 @@ pub use problem::Problem;
 
 use std::path::Path;
 
-use fasterhenry::geometry::Geometry;
 use fasterhenry::{
     CurrentSolution, Filament, IterativeParams, IterativeSystem, MeshSystem, ModalReduction,
     Solver, SolverChoice, SweepResult,
@@ -89,7 +88,7 @@ pub fn run(problem: &Problem, frequency_override: Option<Vec<f64>>) -> Result<Sw
 /// [`fasterhenry::DENSE_PATH_MAX_FILAMENTS`] when the choice is
 /// [`SolverChoice::Auto`], the forced path otherwise.
 ///
-/// The count is taken on the conductivity model's effective σ when the
+/// The count includes meshed planes and uses the model's effective σ when the
 /// problem declares one — a `skin_depth` discretization picks filament counts
 /// from σ — so this refuses a model the solve would refuse.
 ///
@@ -99,20 +98,15 @@ pub fn run(problem: &Problem, frequency_override: Option<Vec<f64>>) -> Result<Sw
 /// [`SolverChoice::Iterative`] is an error rather than a silently different
 /// physical approximation.
 pub fn solver_for(problem: &Problem, choice: SolverChoice) -> Result<Solver, String> {
-    let (geometry, _) = materials::effective_geometry(problem)?;
-    solver_on(problem, &geometry, choice)
+    let (problem, _) = problem.resolved()?;
+    solver_on(&problem, choice)
 }
 
-/// [`solver_for`]'s decision for a problem whose conductivity model has
-/// already been resolved into `geometry`.
-fn solver_on(
-    problem: &Problem,
-    geometry: &Geometry,
-    choice: SolverChoice,
-) -> Result<Solver, String> {
+/// [`solver_for`]'s decision after [`Problem::resolved`].
+fn solver_on(problem: &Problem, choice: SolverChoice) -> Result<Solver, String> {
     let filaments = problem
         .discretization
-        .filament_count(geometry)
+        .filament_count(&problem.geometry)
         .map_err(|error| error.to_string())?;
     let solver = choice.resolve(filaments);
     if problem.coupling.is_all_pairs() {
@@ -265,18 +259,13 @@ impl SweepCurrents<'_> {
 /// Assembles `problem` for the solve path `choice` resolves to ([`solver_for`]'s
 /// decision, carried out): the system behind every run entry point.
 ///
-/// A problem whose conductivity model is already resolved into its geometry
-/// — [`materials::apply_conductivity`] does that — assembles exactly as the
-/// run entry points assemble it, so the Workbench, which reports the model
-/// first, solves the same system the CLI does.
+/// A caller that needs the conductivity report or a filament count first
+/// can pass the result of [`Problem::resolved`] directly.
 pub fn assemble_system(problem: &Problem, choice: SolverChoice) -> Result<AssembledSystem, String> {
-    // The conductivity model, applied once for both paths: with the effective
-    // σ in the geometry, the discretization, the resistances and the solve
-    // all see the same conductor.
-    let (geometry, _) = materials::effective_geometry(problem)?;
-    if solver_on(problem, &geometry, choice)? == Solver::Iterative {
+    let (problem, _) = problem.resolved()?;
+    if solver_on(&problem, choice)? == Solver::Iterative {
         IterativeSystem::assemble(
-            &geometry,
+            &problem.geometry,
             &problem.ports,
             &problem.discretization,
             &IterativeParams::default(),
@@ -284,7 +273,7 @@ pub fn assemble_system(problem: &Problem, choice: SolverChoice) -> Result<Assemb
         .map(|system| AssembledSystem::Iterative(Box::new(system)))
     } else {
         MeshSystem::assemble_with_coupling(
-            &geometry,
+            &problem.geometry,
             &problem.ports,
             &problem.discretization,
             &problem.coupling,
