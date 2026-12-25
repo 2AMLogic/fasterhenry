@@ -10,11 +10,16 @@
 use fasterhenry_cli::cli::{parse_excitation, Invocation, RunArgs};
 use fasterhenry_cli::inp::{decade_sweep, ParseOptions};
 use fasterhenry_cli::outputs::{validate_destinations, Destination};
-use fasterhenry_cli::spice::{subckt_name_from_path, write_spice_subckt};
-use fasterhenry_cli::{
-    check_excitation, read_inputs_reporting_with, run_reporting_with, run_with_currents_excitation,
-    solver_for,
+use fasterhenry_cli::spice::{
+    broadband_summary, subckt_name_from_path, write_broadband_subckt, write_spice_subckt,
 };
+use fasterhenry_cli::{
+    broadband_circuit, check_excitation, read_inputs_reporting_with, run_reporting_with,
+    run_with_currents_excitation, solver_for,
+};
+
+/// `--spice-tol` when it is not given.
+const DEFAULT_SPICE_TOLERANCE: f64 = 1e-3;
 
 fn main() -> anyhow::Result<()> {
     let invocation = Invocation::parse();
@@ -28,6 +33,9 @@ fn main() -> anyhow::Result<()> {
         json,
         spice,
         spice_freq,
+        spice_broadband,
+        spice_band,
+        spice_tol,
         currents,
         excitation,
         solver,
@@ -45,6 +53,7 @@ fn main() -> anyhow::Result<()> {
         ("--json", json.as_deref()),
         (zc_mat_role, zc_mat.as_deref()),
         ("--spice", spice.as_deref()),
+        ("--spice-broadband", spice_broadband.as_deref()),
         ("--currents", currents.as_deref()),
     ]
     .into_iter()
@@ -88,6 +97,22 @@ fn main() -> anyhow::Result<()> {
     {
         eprintln!("solver: iterative (matrix-free precorrected-FFT + GMRES)");
     }
+    // Before the sweep and before any output is opened: a system without a
+    // broadband circuit is an error that leaves nothing half written.
+    let broadband = match (&spice_broadband, &spice_band) {
+        (Some(path), Some(band)) => {
+            let built = broadband_circuit(
+                &problem,
+                choice,
+                (band[0], band[1]),
+                spice_tol.unwrap_or(DEFAULT_SPICE_TOLERANCE),
+            )
+            .map_err(|m| anyhow::anyhow!("--spice-broadband: {m}"))?;
+            eprintln!("spice broadband: {}", broadband_summary(&built));
+            Some((path, built))
+        }
+        _ => None,
+    };
     let (result, warnings, currents_block) = match &currents {
         Some(path) => {
             if let Some(phasors) = &excitation {
@@ -174,6 +199,10 @@ fn main() -> anyhow::Result<()> {
         };
         let name = subckt_name_from_path(&input);
         std::fs::write(path, write_spice_subckt(&result, index, &name))?;
+    }
+    if let Some((path, built)) = &broadband {
+        let name = subckt_name_from_path(&input);
+        std::fs::write(path, write_broadband_subckt(built, &name))?;
     }
     Ok(())
 }

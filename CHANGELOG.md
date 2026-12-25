@@ -20,6 +20,14 @@ enforces this over every published document.
 
 ### Added
 
+- `--spice-broadband OUT_CIR --spice-band FMIN FMAX [--spice-tol REL]`
+  writes a SPICE subcircuit valid over a band, from the modal reduction of
+  the dense path (issue #525), keeping only the modes the error needs. The
+  library gains `MeshSystem::broadband_circuit`,
+  `ModalReduction::mode_circuit` and the `fasterhenry::solve::broadband`
+  module. Dense path only; `--spice` is unchanged.
+  [Limits](https://github.com/2AMLogic/fasterhenry/blob/main/docs/output-formats.md).
+
 - JSON problems can combine named ground planes with conductivity models
   on wires (issue #526). [The input guide](https://github.com/2AMLogic/fasterhenry/blob/main/docs/input-format.md#planes)
   covers holes, graded contacts, equipotential patches and connections

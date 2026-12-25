@@ -1372,3 +1372,70 @@ fn readme_help_block_matches_rendered_long_help() {
         );
     }
 }
+
+#[test]
+fn a_broadband_export_leaves_the_single_frequency_one_unchanged() {
+    let directory = scratch("spice-broadband");
+    let input = fixture("spiral.inp");
+    let input = input.to_str().unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["run", input, "--json", "out.json", "--spice", "one.cir"];
+        args.extend_from_slice(extra);
+        let output = fasterhenry(&directory, &args);
+        assert!(output.status.success(), "{}", stderr(&output));
+        (
+            std::fs::read(directory.join("one.cir")).unwrap(),
+            stderr(&output),
+        )
+    };
+    let (alone, _) = run(&[]);
+    let (beside, report) = run(&["--spice-broadband", "band.cir", "--spice-band", "0", "1e9"]);
+    assert_eq!(alone, beside);
+    let netlist = std::fs::read_to_string(directory.join("band.cir")).unwrap();
+    for text in [&report, &netlist] {
+        assert!(text.contains(" of 40 modes; band 0e0 to 1e9 Hz; largest relative error "));
+        assert!(text.contains("(requested 1e-3)"));
+    }
+    assert!(netlist.contains("\n.subckt spiral p1 n1\n"), "{netlist}");
+    assert!(netlist.ends_with(".ends spiral\n"), "{netlist}");
+}
+
+#[test]
+fn a_broadband_export_that_cannot_be_built_is_an_error_and_writes_nothing() {
+    let directory = scratch("spice-broadband-refused");
+    let input = fixture("spiral.inp");
+    let input = input.to_str().unwrap();
+    let base = ["run", input, "--json", "out.json"];
+    let band = ["--spice-broadband", "band.cir", "--spice-band", "0", "1e9"];
+    for (extra, needle) in [
+        (&["--solver", "iterative"][..], "has no modal reduction"),
+        (&["--spice-tol=-1"][..], "invalid tolerance"),
+    ] {
+        let args: Vec<&str> = base.iter().chain(&band).chain(extra).copied().collect();
+        let output = fasterhenry(&directory, &args);
+        assert!(!output.status.success());
+        assert!(stderr(&output).contains(needle), "{}", stderr(&output));
+    }
+    // The new output is a destination like the others.
+    let (_, before) = deck_in(&directory, "deck.inp");
+    let output = fasterhenry(
+        &directory,
+        &[
+            "run",
+            "deck.inp",
+            "--spice-broadband",
+            "deck.inp",
+            "--spice-band",
+            "0",
+            "1e9",
+        ],
+    );
+    assert_refused(&output, &["--spice-broadband", "is the input"]);
+    assert_eq!(std::fs::read(directory.join("deck.inp")).unwrap(), before);
+    for extra in [&band[..2], &band[2..]] {
+        let args: Vec<&str> = base.iter().chain(extra).copied().collect();
+        assert!(!fasterhenry(&directory, &args).status.success());
+    }
+    assert!(!directory.join("out.json").exists());
+    assert!(!directory.join("band.cir").exists());
+}

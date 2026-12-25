@@ -106,6 +106,23 @@ pub struct RunArgs {
     /// The frequency for `--spice`, in hertz; default: the last one.
     #[arg(long, value_name = "HZ")]
     pub spice_freq: Option<f64>,
+    /// Write a broadband SPICE subcircuit from the modal reduction, valid
+    /// over `--spice-band` within `--spice-tol`. Dense solver only; limits
+    /// are in `docs/output-formats.md`.
+    #[arg(long, value_name = "OUT_CIR", requires = "spice_band")]
+    pub spice_broadband: Option<PathBuf>,
+    /// The band of `--spice-broadband`: lower and upper edge, hertz.
+    #[arg(
+        long,
+        value_names = ["FMIN_HZ", "FMAX_HZ"],
+        num_args = 2,
+        requires = "spice_broadband"
+    )]
+    pub spice_band: Option<Vec<f64>>,
+    /// The largest relative impedance error `--spice-broadband` may make
+    /// over its band; 0 keeps every mode. Default: 1e-3.
+    #[arg(long, value_name = "REL", requires = "spice_broadband")]
+    pub spice_tol: Option<f64>,
     /// Write the filament currents as CSV (one row per filament per
     /// frequency, streamed) for 1 A into port 1 with the other ports open,
     /// or for the port currents `--excitation` gives, and add a `currents`
