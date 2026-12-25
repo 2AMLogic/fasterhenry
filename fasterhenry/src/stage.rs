@@ -5,7 +5,7 @@
 //! tests both are `#[inline(always)]` pass-throughs that call the closure and
 //! nothing else, so a normal build reads no clock. Under `cfg(test)` they
 //! record into the recorder of the current thread, if one is installed; only
-//! the threads of the profiler's own rayon pool have one (see [`profile`]).
+//! the threads of the profiler's own rayon pool have one (see `stage/profile.rs`).
 //!
 //! Only leaf work is wrapped: no [`timed`] region contains another.
 

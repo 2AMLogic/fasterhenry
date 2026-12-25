@@ -268,6 +268,121 @@ are the two curves, and the inflection is the ~3 000-filament crossover
 (with the default handover at 10 000 marked separately). Drawing it is
 #27's own scope; the numbers it needed are here.
 
+### Where the iterative path spends its time
+
+The table above has one time per size. This is the same run (`assemble` +
+`sweep(&[1 MHz])` on the same square meander) split by stage (#527).
+
+- **Measured**: 2026-12-25, commit `ee24b65`, rustc release build.
+- **Hardware**: AWS EC2 `m7i.4xlarge` (Intel Xeon Platinum 8488C, 16 vCPU
+  on 8 cores, 61 GiB), Linux. A **shared** host: load average between 25
+  and 30 during the run, and the process held to one CPU by its cgroup
+  quota. Both widen the spread and slow the wall clock, so these times are
+  not comparable with the scaling table's.
+- **One thread only.** The all-thread tables #527 asks for have **not**
+  been measured: the quota left the run one CPU. On an unrestricted host the
+  command below produces the one-thread and all-thread tables together.
+- **Command**:
+
+```sh
+cargo test --release -p fasterhenry --lib -- --ignored --nocapture solve_stage_profile
+```
+
+`fasterhenry/src/stage/profile.rs` documents the size, thread and repeat
+overrides, and how time is attributed when the real and imaginary products
+run concurrently (each instant is split between the regions open at it, so
+rows never add up to more than the wall time). On one thread nothing
+overlaps. Cells are medians of three runs, so columns need not add exactly to
+the total. "Set-up" is assembly, including the one port-column product;
+"residual" is GMRES's initial and final true-residual products (four real
+operator products for one port). The timing hooks exist only in the unit-test
+build, and `Z` is bit-identical with and without them.
+
+#### One thread: 9800 filaments (49 bars), 3 repeats
+
+Wall 33.79 s (29.93–36.11); 5 GMRES iterations; 15 operator products (1 set-up, 4 residual, 10 in iterations).
+
+| stage | set-up s | residual s | iterations s | total s (min–max) | % of wall |
+|---|---|---|---|---|---|
+| geometry and loop basis | 0.001 | — | — | 0.001 (0.001–0.002) | 0.0 |
+| near-pair search | 0.083 | — | — | 0.083 (0.083–0.095) | 0.3 |
+| grid projection | 19.773 | — | — | 19.773 (17.731–23.341) | 59.2 |
+| near-field precorrection | 9.428 | — | — | 9.428 (8.812–10.372) | 29.4 |
+| projection/spread tables | 0.072 | — | — | 0.072 (0.068–0.075) | 0.2 |
+| kernel transform | 0.221 | — | — | 0.221 (0.197–0.240) | 0.7 |
+| preconditioner diagonals | 0.002 | — | — | 0.002 (0.002–0.002) | 0.0 |
+| near-field product | 0.001 | 0.003 | 0.007 | 0.010 (0.010–0.011) | 0.0 |
+| spreading | 0.018 | 0.056 | 0.135 | 0.204 (0.201–0.231) | 0.7 |
+| FFT convolution | 0.174 | 0.729 | 1.747 | 2.626 (2.625–2.831) | 8.4 |
+| interpolation | 0.009 | 0.040 | 0.095 | 0.143 (0.140–0.164) | 0.5 |
+| loop-basis scatter/gather | 0.000 | 0.000 | 0.001 | 0.001 (0.001–0.001) | 0.0 |
+| preconditioner apply | — | — | 0.000 | 0.000 (0.000–0.000) | 0.0 |
+| GMRES vector work | — | — | 0.001 | 0.001 (0.001–0.001) | 0.0 |
+| remainder | — | — | — | 0.008 (0.006–0.017) | 0.0 |
+
+#### One thread: 19880 filaments (70 bars), 3 repeats
+
+Wall 74.70 s (72.33–80.19); 5 GMRES iterations; 15 operator products (1 set-up, 4 residual, 10 in iterations).
+
+| stage | set-up s | residual s | iterations s | total s (min–max) | % of wall |
+|---|---|---|---|---|---|
+| geometry and loop basis | 0.002 | — | — | 0.002 (0.002–0.004) | 0.0 |
+| near-pair search | 0.165 | — | — | 0.165 (0.160–0.169) | 0.2 |
+| grid projection | 44.911 | — | — | 44.911 (38.749–52.246) | 62.1 |
+| near-field precorrection | 19.863 | — | — | 19.863 (19.277–25.945) | 27.5 |
+| projection/spread tables | 0.171 | — | — | 0.171 (0.162–0.213) | 0.2 |
+| kernel transform | 0.484 | — | — | 0.484 (0.483–0.660) | 0.7 |
+| preconditioner diagonals | 0.005 | — | — | 0.005 (0.004–0.005) | 0.0 |
+| near-field product | 0.001 | 0.006 | 0.016 | 0.024 (0.023–0.027) | 0.0 |
+| spreading | 0.032 | 0.132 | 0.327 | 0.491 (0.461–0.606) | 0.6 |
+| FFT convolution | 0.410 | 1.857 | 4.621 | 6.888 (5.885–7.846) | 8.6 |
+| interpolation | 0.025 | 0.106 | 0.258 | 0.407 (0.330–0.439) | 0.5 |
+| loop-basis scatter/gather | 0.000 | 0.001 | 0.002 | 0.003 (0.003–0.003) | 0.0 |
+| preconditioner apply | — | — | 0.000 | 0.000 (0.000–0.000) | 0.0 |
+| GMRES vector work | — | — | 0.003 | 0.003 (0.003–0.003) | 0.0 |
+| remainder | — | — | — | 0.033 (0.021–0.037) | 0.0 |
+
+#### One thread: 29928 filaments (86 bars), 3 repeats
+
+Wall 123.05 s (119.65–139.20); 5 GMRES iterations; 15 operator products (1 set-up, 4 residual, 10 in iterations).
+
+| stage | set-up s | residual s | iterations s | total s (min–max) | % of wall |
+|---|---|---|---|---|---|
+| geometry and loop basis | 0.003 | — | — | 0.003 (0.003–0.004) | 0.0 |
+| near-pair search | 0.334 | — | — | 0.334 (0.279–0.439) | 0.2 |
+| grid projection | 71.304 | — | — | 71.304 (67.713–81.671) | 57.9 |
+| near-field precorrection | 38.275 | — | — | 38.275 (36.410–42.125) | 30.4 |
+| projection/spread tables | 0.279 | — | — | 0.279 (0.243–0.384) | 0.2 |
+| kernel transform | 0.927 | — | — | 0.927 (0.854–1.043) | 0.7 |
+| preconditioner diagonals | 0.007 | — | — | 0.007 (0.007–0.008) | 0.0 |
+| near-field product | 0.002 | 0.010 | 0.028 | 0.040 (0.040–0.047) | 0.0 |
+| spreading | 0.058 | 0.246 | 0.585 | 0.889 (0.819–0.989) | 0.7 |
+| FFT convolution | 0.755 | 3.182 | 7.857 | 12.103 (10.405–12.169) | 8.7 |
+| interpolation | 0.040 | 0.176 | 0.433 | 0.646 (0.602–0.671) | 0.5 |
+| loop-basis scatter/gather | 0.000 | 0.001 | 0.004 | 0.007 (0.005–0.007) | 0.0 |
+| preconditioner apply | — | — | 0.000 | 0.000 (0.000–0.000) | 0.0 |
+| GMRES vector work | — | — | 0.005 | 0.005 (0.004–0.006) | 0.0 |
+| remainder | — | — | — | 0.044 (0.027–0.052) | 0.0 |
+
+#### What dominates, and what to change first
+
+**Grid projection dominates at all three sizes** (59 %, 62 % and 58 % of the
+wall time), and near-field precorrection is second (29 %, 28 % and 30 %).
+Both are operator set-up, and together they are about 90 % of a
+one-frequency run. The whole GMRES solve, products included, is the small
+remainder. One operator product costs about 0.20 s, 0.52 s and 0.91 s at the
+three sizes (the four product rows divided by 15), of which the FFT
+convolution is about nine tenths; the near-field product, the loop basis, the
+preconditioner and GMRES's vector work are negligible.
+
+The first change these numbers support is **a cheaper grid projection**
+(`pfft/grid.rs`, `project`). From reading the code, not from a measurement
+inside the stage: each filament pushes one entry per quadrature node and
+stencil point (216 points at the default order) into a vector, then sorts and
+merges it. Accumulating into a small dense box per filament would avoid the
+sort; profile within the stage before relying on that. A sweep over many
+frequencies pays set-up once, so there the FFT convolution is what grows.
+
 ## Multi-frequency sweeps: repeated LU against the modal reduction
 
 The sections above time the dense path's solve at *one* frequency. A

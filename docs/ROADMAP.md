@@ -118,8 +118,11 @@ done-when.
   #60. First: which machine class is the reference, given the dense column
   stops at 9 800 filaments for memory?
 - **Per-thread speed of the iterative path.** FastHenry's multipole stays
-  ahead per thread at 20 000 filaments (`benchmarks.md`, "Speed"). First:
-  where does the pFFT + GMRES time go at that size, by profile?
+  ahead per thread at 20 000 filaments (`benchmarks.md`, "Speed"). The
+  one-thread profile (`benchmarks.md`, "Where the iterative path spends its
+  time") puts about 90 % of a one-frequency run in operator set-up, mostly
+  grid projection. First: make the projection in `pfft/grid.rs` cheaper.
+  The all-thread profile (#527) is still to be measured.
 
 ## Blocked and waiting
 
