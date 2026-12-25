@@ -159,6 +159,7 @@ use thiserror::Error;
 
 use crate::filament::Filament;
 use crate::inductance::{KernelError, MU0_OVER_4PI};
+use crate::stage::{timed, Stage};
 use fft::Convolver;
 use grid::Grid;
 use near::NearField;
@@ -381,41 +382,63 @@ impl PfftOperator {
         }
         let radius = params.near_field_radius * spacing;
 
-        let projections = grid::project_all(&grid, filaments, radius);
-        let pairs = near::near_pairs(filaments, radius);
-        let near = near::precorrect(filaments, grid.spacing, &projections, &pairs)?;
+        let projections = timed(Stage::Projection, || {
+            grid::project_all(&grid, filaments, radius)
+        });
+        let pairs = timed(Stage::NearPairs, || near::near_pairs(filaments, radius));
+        let near = timed(Stage::Precorrection, || {
+            near::precorrect(filaments, grid.spacing, &projections, &pairs)
+        })?;
 
-        let entry_count: usize = projections.iter().map(|p| p.entries.len()).sum();
-        let mut projection_offsets = Vec::with_capacity(n + 1);
-        projection_offsets.push(0);
-        let mut projection_index = Vec::with_capacity(entry_count);
-        let mut projection_weight = Vec::with_capacity(entry_count);
-        let mut counts = vec![0usize; grid.len()];
-        for p in projections {
-            for &(point, w) in &p.entries {
-                let g = grid.index(point.map(|c| c as usize));
-                counts[g] += 1;
-                projection_index.push(g as u32);
-                projection_weight.push(w);
+        let (
+            projection_offsets,
+            projection_index,
+            projection_weight,
+            spread_offsets,
+            spread_filament,
+            spread_weight,
+        ) = timed(Stage::Tables, || {
+            let entry_count: usize = projections.iter().map(|p| p.entries.len()).sum();
+            let mut projection_offsets = Vec::with_capacity(n + 1);
+            projection_offsets.push(0);
+            let mut projection_index = Vec::with_capacity(entry_count);
+            let mut projection_weight = Vec::with_capacity(entry_count);
+            let mut counts = vec![0usize; grid.len()];
+            for p in projections {
+                for &(point, w) in &p.entries {
+                    let g = grid.index(point.map(|c| c as usize));
+                    counts[g] += 1;
+                    projection_index.push(g as u32);
+                    projection_weight.push(w);
+                }
+                projection_offsets.push(projection_index.len());
             }
-            projection_offsets.push(projection_index.len());
-        }
-        let mut spread_offsets = Vec::with_capacity(grid.len() + 1);
-        spread_offsets.push(0);
-        for count in &counts {
-            spread_offsets.push(spread_offsets.last().unwrap() + count);
-        }
-        let mut fill = spread_offsets[..grid.len()].to_vec();
-        let mut spread_filament = vec![0u32; projection_index.len()];
-        let mut spread_weight = vec![0.0; projection_index.len()];
-        for i in 0..n {
-            for slot in projection_offsets[i]..projection_offsets[i + 1] {
-                let at = &mut fill[projection_index[slot] as usize];
-                spread_filament[*at] = i as u32;
-                spread_weight[*at] = projection_weight[slot];
-                *at += 1;
+            let mut spread_offsets = Vec::with_capacity(grid.len() + 1);
+            spread_offsets.push(0);
+            for count in &counts {
+                spread_offsets.push(spread_offsets.last().unwrap() + count);
             }
-        }
+            let mut fill = spread_offsets[..grid.len()].to_vec();
+            let mut spread_filament = vec![0u32; projection_index.len()];
+            let mut spread_weight = vec![0.0; projection_index.len()];
+            for i in 0..n {
+                for slot in projection_offsets[i]..projection_offsets[i + 1] {
+                    let at = &mut fill[projection_index[slot] as usize];
+                    spread_filament[*at] = i as u32;
+                    spread_weight[*at] = projection_weight[slot];
+                    *at += 1;
+                }
+            }
+
+            (
+                projection_offsets,
+                projection_index,
+                projection_weight,
+                spread_offsets,
+                spread_filament,
+                spread_weight,
+            )
+        });
 
         let directions: Vec<[f64; 3]> = filaments
             .iter()
@@ -428,7 +451,9 @@ impl PfftOperator {
             .filter(|&c| directions.iter().any(|d| d[c] != 0.0))
             .collect();
         let h = grid.spacing;
-        let convolver = Convolver::new(grid.dims, |d| near::grid_kernel(d, h));
+        let convolver = timed(Stage::KernelTransform, || {
+            Convolver::new(grid.dims, |d| near::grid_kernel(d, h))
+        });
 
         Ok(Self {
             n,
@@ -489,43 +514,49 @@ impl PfftOperator {
             self.n,
             x.len()
         );
-        let mut y = self.near_field(x);
+        let mut y = timed(Stage::NearProduct, || self.near_field(x));
         let (Some(grid), Some(convolver)) = (&self.grid, &self.convolver) else {
             return y;
         };
         // Grid sources, one per active direction component, convolved two
         // at a time.
-        let sources: Vec<Vec<f64>> = self
-            .components
-            .iter()
-            .map(|&c| self.spread(grid.len(), x, c))
-            .collect();
-        let mut potentials: Vec<Vec<f64>> = Vec::with_capacity(sources.len());
-        for pair in sources.chunks(2) {
-            let (a, b) = convolver.convolve(&pair[0], pair.get(1).map(Vec::as_slice));
-            potentials.push(a);
-            if pair.len() == 2 {
-                potentials.push(b);
-            }
-        }
-        y.par_iter_mut()
-            .enumerate()
-            .with_min_len(MIN_ROWS_PER_TASK)
-            .for_each(|(i, yi)| {
-                let range = self.projection_offsets[i]..self.projection_offsets[i + 1];
-                let mut far = 0.0;
-                for (&c, phi) in self.components.iter().zip(&potentials) {
-                    let mut sum = 0.0;
-                    for (&g, &w) in self.projection_index[range.clone()]
-                        .iter()
-                        .zip(&self.projection_weight[range.clone()])
-                    {
-                        sum += w * phi[g as usize];
-                    }
-                    far += self.directions[i][c] * sum;
+        let sources: Vec<Vec<f64>> = timed(Stage::Spread, || {
+            self.components
+                .iter()
+                .map(|&c| self.spread(grid.len(), x, c))
+                .collect()
+        });
+        let potentials = timed(Stage::Convolve, || {
+            let mut potentials: Vec<Vec<f64>> = Vec::with_capacity(sources.len());
+            for pair in sources.chunks(2) {
+                let (a, b) = convolver.convolve(&pair[0], pair.get(1).map(Vec::as_slice));
+                potentials.push(a);
+                if pair.len() == 2 {
+                    potentials.push(b);
                 }
-                *yi += MU0_OVER_4PI * far;
-            });
+            }
+            potentials
+        });
+        timed(Stage::Interpolate, || {
+            y.par_iter_mut()
+                .enumerate()
+                .with_min_len(MIN_ROWS_PER_TASK)
+                .for_each(|(i, yi)| {
+                    let range = self.projection_offsets[i]..self.projection_offsets[i + 1];
+                    let mut far = 0.0;
+                    for (&c, phi) in self.components.iter().zip(&potentials) {
+                        let mut sum = 0.0;
+                        for (&g, &w) in self.projection_index[range.clone()]
+                            .iter()
+                            .zip(&self.projection_weight[range.clone()])
+                        {
+                            sum += w * phi[g as usize];
+                        }
+                        far += self.directions[i][c] * sum;
+                    }
+                    *yi += MU0_OVER_4PI * far;
+                });
+        });
         y
     }
 
