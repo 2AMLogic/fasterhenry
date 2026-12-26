@@ -86,6 +86,7 @@ use crate::solve::{
     solve_currents, CurrentsContext, Discretization, FrequencySweep, SolveError,
     SWEEP_MEMORY_BUDGET_BYTES,
 };
+use crate::stage::{in_phase, timed, Phase, Stage};
 
 type C64 = Complex<f64>;
 
@@ -160,9 +161,12 @@ impl IterativeSystem {
         params: &IterativeParams,
     ) -> Result<Self, SolveError> {
         let start = Instant::now();
-        let (filaments, per_segment) = discretize_geometry(geometry, discretization)?;
-        let (mesh, layout) = Layout::build_with_mesh(geometry, &per_segment, ports)?;
-        let resistances: Vec<f64> = filaments.iter().map(filament_resistance).collect();
+        let (filaments, mesh, layout, resistances) = timed(Stage::Geometry, || {
+            let (filaments, per_segment) = discretize_geometry(geometry, discretization)?;
+            let (mesh, layout) = Layout::build_with_mesh(geometry, &per_segment, ports)?;
+            let resistances: Vec<f64> = filaments.iter().map(filament_resistance).collect();
+            Ok::<_, SolveError>((filaments, mesh, layout, resistances))
+        })?;
 
         let operator_start = Instant::now();
         let operator = PfftOperator::new(&filaments, &params.pfft)?;
@@ -180,13 +184,17 @@ impl IterativeSystem {
                 current[branch] += sign;
             }
             let flux = operator.apply(&current);
-            let drop: Vec<f64> = current
-                .iter()
-                .zip(&resistances)
-                .map(|(c, r)| c * r)
-                .collect();
-            let r_column = gather(&mesh, mesh.loop_count(), &drop);
-            let l_column = gather(&mesh, mesh.loop_count(), &flux);
+            let (r_column, l_column) = timed(Stage::LoopBasis, || {
+                let drop: Vec<f64> = current
+                    .iter()
+                    .zip(&resistances)
+                    .map(|(c, r)| c * r)
+                    .collect();
+                (
+                    gather(&mesh, mesh.loop_count(), &drop),
+                    gather(&mesh, mesh.loop_count(), &flux),
+                )
+            });
             r_ep.column_mut(p).copy_from_slice(&r_column[..internal]);
             l_ep.column_mut(p).copy_from_slice(&l_column[..internal]);
             r_pp.column_mut(p).copy_from_slice(&r_column[internal..]);
@@ -196,14 +204,16 @@ impl IterativeSystem {
         let r_pp = (&r_pp + r_pp.transpose()) * 0.5;
         let l_pp = (&l_pp + l_pp.transpose()) * 0.5;
 
-        let diagonals: Vec<(f64, f64)> = (0..internal)
-            .into_par_iter()
-            .map(|i| {
-                let row = mesh.row(i);
-                let r: f64 = row.iter().map(|&(branch, _)| resistances[branch]).sum();
-                loop_inductance(&filaments, row).map(|l| (r, l))
-            })
-            .collect::<Result<_, KernelError>>()?;
+        let diagonals: Vec<(f64, f64)> = timed(Stage::Diagonals, || {
+            (0..internal)
+                .into_par_iter()
+                .map(|i| {
+                    let row = mesh.row(i);
+                    let r: f64 = row.iter().map(|&(branch, _)| resistances[branch]).sum();
+                    loop_inductance(&filaments, row).map(|l| (r, l))
+                })
+                .collect::<Result<_, KernelError>>()
+        })?;
         let (r_diag, l_diag) = diagonals.into_iter().unzip();
 
         let counts = Counts {
@@ -301,6 +311,8 @@ impl IterativeSystem {
         };
         let z = (&z + z.transpose()).map(|e| e * 0.5);
         if z.iter().all(|e| e.re.is_finite() && e.im.is_finite()) {
+            #[cfg(test)]
+            crate::stage::record_gmres_iterations(&outcomes);
             Ok(IterativeSolution {
                 impedance: z,
                 gmres: outcomes,
@@ -413,21 +425,26 @@ impl IterativeSystem {
 
     /// `M_e (R + jωL) M_eᵀ · x`, with `L` the pFFT operator.
     fn apply_ac(&self, omega: f64, x: &[C64]) -> Vec<C64> {
-        let current = self.scatter(x);
-        let re: Vec<f64> = current.iter().map(|c| c.re).collect();
-        let im: Vec<f64> = current.iter().map(|c| c.im).collect();
+        let (re, im) = timed(Stage::LoopBasis, || {
+            let current = self.scatter(x);
+            let re: Vec<f64> = current.iter().map(|c| c.re).collect();
+            let im: Vec<f64> = current.iter().map(|c| c.im).collect();
+            (re, im)
+        });
         let (flux_re, flux_im) =
             rayon::join(|| self.operator.apply(&re), || self.operator.apply(&im));
-        let drop: Vec<C64> = (0..current.len())
-            .map(|b| {
-                let r = self.resistances[b];
-                C64::new(
-                    r * re[b] - omega * flux_im[b],
-                    r * im[b] + omega * flux_re[b],
-                )
-            })
-            .collect();
-        gather(&self.mesh, x.len(), &drop)
+        timed(Stage::LoopBasis, || {
+            let drop: Vec<C64> = (0..re.len())
+                .map(|b| {
+                    let r = self.resistances[b];
+                    C64::new(
+                        r * re[b] - omega * flux_im[b],
+                        r * im[b] + omega * flux_re[b],
+                    )
+                })
+                .collect();
+            gather(&self.mesh, x.len(), &drop)
+        })
     }
 }
 
@@ -475,13 +492,14 @@ where
         .zip(solved.as_mut_slice().chunks_mut(internal))
         .enumerate()
     {
-        let outcome = gmres(
-            &apply_ee,
-            |v: &[T]| v.iter().zip(diagonal).map(|(&v, &d)| v / d).collect(),
-            b,
-            x,
-            params,
-        );
+        let precondition = |v: &[T]| {
+            timed(Stage::Precondition, || {
+                v.iter().zip(diagonal).map(|(&v, &d)| v / d).collect()
+            })
+        };
+        let outcome = in_phase(Phase::Iteration, || {
+            gmres(&apply_ee, precondition, b, x, params)
+        });
         if !outcome.converged {
             return Err(SolveError::NotConverged {
                 frequency,

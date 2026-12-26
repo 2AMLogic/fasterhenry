@@ -93,6 +93,7 @@ pub mod pfft;
 pub mod plane;
 pub mod result;
 pub mod solve;
+mod stage;
 
 pub use coupling::{Coupling, CouplingError, TruncationWarning};
 pub use currents::{
