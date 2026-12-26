@@ -64,7 +64,7 @@ cpu_model() {
 
 say "commit=${RS_SOURCE_COMMIT:-}"
 say "source_sha256=${RS_SRC_SHA256:-}"
-say "image=$(jq -c . /etc/eda-batch-image.json 2>/dev/null || echo unknown)"
+say "image=$(jq -c '{profile, built_at, pin_digest, tools: (.tools | keys)}' /etc/eda-batch-image.json 2>/dev/null || echo unknown)"
 say "instance_type=$(imds instance-type)"
 say "instance_id=$(imds instance-id)"
 say "availability_zone=$(imds placement/availability-zone)"
@@ -72,7 +72,7 @@ say "cpu_model=$(cpu_model)"
 say "cpus_online=$(getconf _NPROCESSORS_ONLN)"
 say "cgroup=$(tr '\n' ';' </proc/self/cgroup)"
 say "cgroup_cpu_max=$(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo none)"
-say "memory_gib=$(( $(sed -n 's/^MemTotal:[[:space:]]*//p' /proc/meminfo) / 1048576 ))"
+say "memory_gib=$(( $(sed -n 's/^MemTotal:[[:space:]]*\([0-9][0-9]*\).*/\1/p' /proc/meminfo) / 1048576 ))"
 say "kernel=$(uname -srm)"
 stamp "job start"
 
