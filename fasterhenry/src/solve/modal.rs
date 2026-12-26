@@ -345,6 +345,18 @@ fn admittance(x: f64) -> Complex<f64> {
 }
 
 impl BlockReduction {
+    /// The eigenvalues, `U`, `W` and the DC port matrix, read-only, for
+    /// [the modal circuit](super::broadband).
+    pub(super) fn parts(&self) -> (&[f64], &DMatrix<f64>, &DMatrix<f64>, &DMatrix<f64>) {
+        (&self.eigenvalues, &self.u, &self.w, &self.dc)
+    }
+
+    /// Overwrites one eigenvalue, for tests of the degenerate modes.
+    #[cfg(test)]
+    pub(super) fn set_eigenvalue(&mut self, i: usize, value: f64) {
+        self.eigenvalues[i] = value;
+    }
+
     /// Subtracts the block's share of `Z_pe · Z_ee⁻¹ · Z_ep` at `omega` from
     /// `z` (`p × p`), in two parts: its value at zero frequency from the
     /// direct path, then the change since, as a sum of small terms — see

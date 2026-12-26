@@ -13,6 +13,10 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ### 2026-12-25
 
+- **PR #537**: feat: broadband SPICE subcircuit from the modal reduction, valid over a stated band (#525)
+- **PR #536**: refactor(wasm): collapse the payload's TimingMs to total_ms
+- **Issue #525** (closed): Export a broadband SPICE subcircuit from the modal reduction, valid over a stated band
+- **Issue #530** (closed): Collapse the WASM payload's TimingMs to total_ms: four of its five fields are never read
 - **PR #532**: chore(site): remove orphaned assets/favicon.svg left behind by the icon swap
 - **PR #531**: feat: support named ground planes in JSON problems
 - **Issue #529** (closed): Remove orphaned site/assets/favicon.svg left behind by the icon swap
@@ -308,8 +312,4 @@ Chronological record of completed work in this repository, maintained by the Gui
 ### 2026-10-26
 
 - **PR #225**: chore(loom): resync installed Loom to v0.19.1227
-
-### 2026-10-25
-
-- **PR #223**: chore(loom): resync installed Loom to v0.19.1225
 

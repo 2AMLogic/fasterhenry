@@ -64,7 +64,50 @@ exports `v1_2`, while a simple stem such as `spiral.inp` exports
 
 **Limitations**: linear-small-signal at the chosen frequency only (the
 stamp is exact for AC analysis at `--spice-freq` by construction); a
-frequency-dependent rerun is a re-export.
+frequency-dependent rerun is a re-export. For a band, or a transient run,
+use `--spice-broadband` below.
+
+## `--spice-broadband out.cir --spice-band FMIN FMAX [--spice-tol REL]`
+
+A SPICE subcircuit with the same `p<i>`/`n<i>` nodes that is valid from
+`FMIN` to `FMAX` hertz (`0 ≤ FMIN ≤ FMAX`, `FMAX > 0`), for AC sweeps and
+transient runs. It is the dense path's modal reduction written as a circuit;
+nothing is fitted. It does not depend on the sweep's frequencies, and
+`--spice` is unaffected by it.
+
+**Circuit.** Port `i` is its inductor `L<i>`, current-controlled sources for
+the port resistances (`H_i_j`) and for the mode resistances (`Hm_i_k`), and
+the meter `vsense<i>`. Each kept mode `k` is a loop of `Rm<k>` (1 Ω), `Lm<k>`
+(its time constant, in henries), sources `Hp_k_j` and the meter `vmode<k>`.
+`K_i_j` elements couple the ports and `Km_k_j` a mode to a port. A mode
+whose time constant is zero, or at rounding level, has no `Lm` or `Km`.
+
+**Modes left out** are folded into the port terms at their low-frequency
+current, so DC resistance and low-frequency inductance stay exact and the
+`R` and `L` of the circuit stay positive semidefinite (the argument is in the
+`fasterhenry::solve::broadband` module documentation).
+
+**Error.** `--spice-tol` (default `1e-3`; `0` keeps every mode) bounds
+`max |ΔZ_ij| / √(|Z_ii| |Z_jj|)` over the band: the relative error of the
+complex impedance for one port. It is measured on 50 log-spaced points per
+decade and against the direct LU solve on 8 other points per decade. The
+number of modes kept, the band and the largest error are printed on stderr
+and in the netlist header. A tolerance below `1e-9` is met if the error is
+below `1e-9`. A band from 0 Hz is sampled down to `FMAX·1e-12`, plus 0.
+
+**Limits.**
+
+* Nothing is claimed outside the band, nor between samples beyond the
+  smoothness of the error.
+* The bound is on `|Z|`: where `ωL ≫ R`, the relative error of `R` alone is
+  larger. Ask for a tighter tolerance if the loss matters.
+* A transient run is only as good as the band covers the stimulus.
+* Dense path only. With the matrix-free path, or when the reduction is
+  rejected (memory budget or numerical checks), the run stops with an error
+  before writing anything; there is no single-frequency fallback.
+* Elements grow as modes × ports, and the system is assembled a second time
+  to build the circuit.
+* Linear circuit, no capacitance; ngspice syntax is what is tested.
 
 ## `--currents out.csv [--excitation PHASORS]` — filament currents
 
@@ -234,3 +277,8 @@ in turn, for a one-port deck (`spiral.inp`) and a two-port deck (`twobar.inp`,
 which emits the `K` mutual and the off-diagonal `H` sources), and every `V(p_i)`
 is compared with the JSON `Z_ij(1 GHz)` in both parts to a relative tolerance
 of 1e-6.
+`tools/spice_broadband_check.py` checks the broadband export the same way:
+an AC sweep at every frequency of the JSON sweep for each driven port, with
+all modes and with modes left out; a current-ramp transient against the
+closed form of the modal circuit; and the `--spice` stamp as a negative
+control that must fail the band check.
