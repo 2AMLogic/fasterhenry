@@ -119,10 +119,11 @@ done-when.
   stops at 9 800 filaments for memory?
 - **Per-thread speed of the iterative path.** FastHenry's multipole stays
   ahead per thread at 20 000 filaments (`benchmarks.md`, "Speed"). The
-  one-thread profile (`benchmarks.md`, "Where the iterative path spends its
-  time") puts most of a one-frequency run in operator set-up, led by grid
-  projection. The next step is to make projection in `pfft/grid.rs` cheaper.
-  Issue #527 tracks a paired one-thread and all-thread run.
+  paired profile (`benchmarks.md`, "Where the iterative path spends its
+  time"), on one thread and on all 16, puts most of a one-frequency run in
+  operator set-up at either thread count, led by grid projection. The next
+  step is to make projection in `pfft/grid.rs` cheaper. The operator
+  product, which speeds up least with threads, follows.
 
 ## Blocked and waiting
 

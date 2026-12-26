@@ -256,12 +256,16 @@ fn range(selected: f64, values: impl Iterator<Item = f64>) -> (f64, f64) {
     })
 }
 
+fn representative(runs: &[Run]) -> usize {
+    let mut by_wall: Vec<usize> = (0..runs.len()).collect();
+    by_wall.sort_by(|&a, &b| runs[a].wall.total_cmp(&runs[b].wall));
+    by_wall[(runs.len() - 1) / 2]
+}
+
 fn table(bars: usize, threads: usize, runs: &[Run]) -> String {
     assert!(!runs.is_empty(), "the table needs at least one repeat");
     let filaments = bars * (bars + 1) * 4;
-    let mut by_wall: Vec<_> = runs.iter().collect();
-    by_wall.sort_by(|a, b| a.wall.total_cmp(&b.wall));
-    let selected = by_wall[(runs.len() - 1) / 2];
+    let selected = &runs[representative(runs)];
     let wall = selected.wall;
     let (low, high) = range(wall, runs.iter().map(|r| r.wall));
     let products: usize = selected.products.iter().sum();
@@ -339,6 +343,12 @@ fn solve_stage_profile() {
             }
             let runs = profile(bars, count, repeats, &IterativeParams::default());
             println!("{}", table(bars, count, &runs));
+            let walls: Vec<String> = runs.iter().map(|run| format!("{:.2}", run.wall)).collect();
+            println!(
+                "wall by repeat, in run order: {} s; the table shows repeat {}",
+                walls.join(", "),
+                representative(&runs) + 1
+            );
             let z = runs[0].z[(0, 0)];
             println!("Z = {:.17e} + {:.17e}i ohm", z.re, z.im);
             for run in &runs {
@@ -412,6 +422,9 @@ fn table_uses_one_repeat_for_all_displayed_values() {
         run(8.5, 4.0, 4.0, [0.0; 3], 4),
     ];
     let report = table(1, 1, &runs);
+    assert_eq!(representative(&runs), 1);
+    assert_eq!(representative(&runs[..2]), 1);
+    assert_eq!(representative(&runs[1..]), 1);
     assert!(report.contains("Wall 10.00 s (8.50–12.50); 5 GMRES iterations; 15 operator products"));
     assert!(report.contains("| near-field product | — | — | — | 0.000 (0.000–5.000) | 0.0 |"));
     assert!(report.contains("| spreading | — | 5.000 | — | 5.000 (0.000–5.000) | 50.0 |"));
