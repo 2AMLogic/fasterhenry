@@ -541,7 +541,8 @@
 //!   before or after the directive, whichever name comes first — and the
 //!   join reaches the solve as a tie between the nodes
 //!   ([`Geometry::add_tie`](fasterhenry::geometry::Geometry::add_tie); issue
-//!   #541). A defined node that nothing references gets no node, so no tie.
+//!   #541). A joined point inside a plane footprint ties to its cell even
+//!   if no segment or port names the point.
 //!   A name **not yet defined** becomes a *pseudonym* for the first defined
 //!   name (User's Guide §1.3.7), usable from then on as an endpoint or in
 //!   `.external` like any node name, wherever it stands in the list; a list
@@ -1060,9 +1061,8 @@ struct NameEntry {
 #[derive(Default)]
 struct Names {
     ids: HashMap<String, NameEntry>,
-    /// For every defined node a `.equiv` joined into another's class: that
-    /// class's canonical slot.
-    aliases: HashMap<usize, usize>,
+    /// Parent slots for `.equiv`. The first defined name's class stays the root.
+    parents: Vec<usize>,
 }
 
 impl Names {
@@ -1070,7 +1070,10 @@ impl Names {
     /// declared, or made a `.equiv` pseudonym, in any letter case — is a
     /// duplicate.
     fn define(&mut self, name: &str, slot: usize, line: usize) -> Result<(), ParseError> {
-        self.insert(name, slot, line, false)
+        self.insert(name, slot, line, false)?;
+        debug_assert_eq!(slot, self.parents.len());
+        self.parents.push(slot);
+        Ok(())
     }
 
     /// Makes the not-yet-known `name` a `.equiv` pseudonym for `slot`: it
@@ -1136,19 +1139,30 @@ impl Names {
             .ok_or_else(|| err(line, format!("unknown node '{name}'")))
     }
 
-    /// The `.equiv` class `name` belongs to: the canonical slot of its node.
-    fn class_of(&self, name: &str, line: usize) -> Result<usize, ParseError> {
-        Ok(self.canonical(self.lookup(name, line)?))
+    /// Find the root and compress the path so later lookups share the result.
+    fn canonical(&mut self, mut slot: usize) -> usize {
+        let mut root = slot;
+        while self.parents[root] != root {
+            root = self.parents[root];
+        }
+        while slot != root {
+            slot = std::mem::replace(&mut self.parents[slot], root);
+        }
+        root
     }
 
-    /// The canonical slot of `id`'s `.equiv` class, following the chain of
-    /// joins: a node joined to a node that was itself joined resolves to
-    /// the class's one canonical slot.
-    fn canonical(&self, mut id: usize) -> usize {
-        while let Some(&target) = self.aliases.get(&id) {
-            id = target;
+    /// Final class for each slot in a join, including the root. A singleton
+    /// can be skipped at landing time unless a segment or port uses it.
+    fn joined_classes(mut self) -> Vec<Option<usize>> {
+        let mut classes = vec![None; self.parents.len()];
+        for slot in 0..classes.len() {
+            let root = self.canonical(slot);
+            if slot != root {
+                classes[slot] = Some(root);
+                classes[root] = Some(root);
+            }
         }
-        id
+        classes
     }
 }
 
@@ -1656,8 +1670,8 @@ impl DeckBuilder {
         };
         let canonical = names[first];
         // The class the list joins, and the node a new pseudonym names.
-        let class = self.names.class_of(canonical, number)?;
         let node = self.names.lookup(canonical, number)?;
+        let class = self.names.canonical(node);
         for (index, name) in names.iter().enumerate() {
             if index == first {
                 continue;
@@ -1666,7 +1680,8 @@ impl DeckBuilder {
                 self.names.pseudonym(name, node, number)?;
                 continue;
             }
-            let other = self.names.class_of(name, number)?;
+            let other_slot = self.names.lookup(name, number)?;
+            let other = self.names.canonical(other_slot);
             if class == other {
                 let message = if node_key(name) == node_key(canonical) {
                     format!(".equiv of node '{name}' with itself")
@@ -1684,7 +1699,7 @@ impl DeckBuilder {
                 }
                 return Err(err(number, message));
             }
-            self.names.aliases.insert(other, class);
+            self.names.parents[other] = class;
             self.alias_lines.insert(other, number);
         }
         Ok(())
@@ -2217,10 +2232,8 @@ impl DeckBuilder {
             ..
         } = self;
 
-        // `.equiv` classes: resolution follows the chain of joins, so a
-        // reference declared *before* the .equiv directive is in the class
-        // too — the deck is one circuit, not a timeline.
-        let resolve = |slot: usize| names.canonical(slot);
+        let classes = names.joined_classes();
+        let resolve = |slot: usize| classes[slot].unwrap_or(slot);
         // Assembly: ground-plane meshes first (their cell nodes and bars), then
         // the declared nodes, then the segments — with every endpoint that
         // lands in a plane's footprint snapped to the nearest live cell node.
@@ -2236,93 +2249,68 @@ impl DeckBuilder {
             }
         }
         let plane_node_at = plane_node_owners(&plane_nodes, &planes, &alias_lines, resolve)?;
-        // Endpoint landing: a reference stays on the node it names, at that
-        // node's own position — a `.equiv` joins nodes without moving them
-        // — unless it lands on a plane, which two things bring about. The
-        // reference's `.equiv` class holds an in-plane node: the whole class
-        // lands on that plane's node. Or the reference's own position lies
-        // in a plane's footprint: it snaps to the nearest live cell node.
-        // Plane ids are final here; the declared nodes that are still
-        // referenced as themselves get their ids below (a snapped endpoint's
-        // declared node is dropped, not orphaned).
-        let snap = |class: usize, position: [f64; 3]| -> Result<Option<usize>, ParseError> {
-            if let Some(&node) = plane_node_at.get(&class) {
-                // A named contact area attaches to the patch's own tie node,
-                // not to whatever cell centre happens to be nearest: the two
-                // differ whenever the rectangle is not centred on a cell.
-                if let Some(index) = node.equipotential {
-                    return Ok(Some(contact_area_node(&plane_meshes, node, index)?.0));
-                }
-                let (spec, centres) = &plane_meshes[node.plane];
-                return Ok(Some(
-                    spec.plane
-                        .attach(centres, node.position)
-                        .map_err(|error| ParseError {
-                            line: 0,
-                            message: error.to_string(),
-                        })?
-                        .0,
-                ));
-            }
-            for (spec, centres) in &plane_meshes {
-                if spec.plane.contains(position, 0.0) {
-                    return Ok(Some(
-                        spec.plane
-                            .attach(centres, position)
-                            .map_err(|error| ParseError {
-                                line: 0,
-                                message: error.to_string(),
-                            })?
-                            .0,
-                    ));
-                }
-            }
-            Ok(None)
-        };
 
-        // How a reference to each declared slot ends up: `None` when nothing
-        // references it; otherwise the plane node it landed on, if it landed.
-        let mut landing: Vec<Option<Option<usize>>> = vec![None; positions.len()];
-        {
-            let mut endpoint = |slot: usize| -> Result<(), ParseError> {
-                if landing[slot].is_none() {
-                    landing[slot] = Some(snap(resolve(slot), positions[slot])?);
-                }
-                Ok(())
-            };
-            for spec in &segment_defs {
-                endpoint(spec.a)?;
-                endpoint(spec.b)?;
-            }
-            for port in &ports {
-                endpoint(port.positive.0)?;
-                endpoint(port.negative.0)?;
-            }
+        let mut endpoint = vec![false; positions.len()];
+        for spec in &segment_defs {
+            endpoint[spec.a] = true;
+            endpoint[spec.b] = true;
         }
-        // Referenced declared slots that stayed on their own nodes.
-        let mut slot_to_id = vec![usize::MAX; positions.len()];
-        let mut next_id = geometry.nodes().len();
+        for port in &ports {
+            endpoint[port.positive.0] = true;
+            endpoint[port.negative.0] = true;
+        }
+
+        // A segment or port needs a node of its own if it doesn't land on
+        // a plane. A slot used only by a join still connects its plane cell
+        // to the class, but needs no new node if it doesn't land.
+        let mut slot_to_id = vec![None; positions.len()];
+        let mut first_node = vec![None; positions.len()];
         for (slot, &position) in positions.iter().enumerate() {
-            if landing[slot] != Some(None) {
-                continue; // unreferenced, or landed on a plane
+            if !endpoint[slot] && classes[slot].is_none() {
+                continue;
             }
-            geometry
-                .add_node(Node::new(position[0], position[1], position[2]))
-                .map_err(|error| ParseError {
-                    line: 0,
-                    message: error.to_string(),
-                })?;
-            slot_to_id[slot] = next_id;
-            next_id += 1;
+            // An explicit in-plane name lands its entire class at one node.
+            // Resolve it once, when a segment or port needs it.
+            let class = resolve(slot);
+            if let Some(&owner) = plane_node_at.get(&class) {
+                if endpoint[slot] {
+                    if first_node[class].is_none() {
+                        first_node[class] = Some(named_plane_landing(&plane_meshes, owner)?);
+                    }
+                    slot_to_id[slot] = first_node[class];
+                }
+                continue;
+            }
+            let plane = plane_meshes
+                .iter()
+                .find(|(spec, _)| spec.plane.contains(position, 0.0));
+            let node = match plane {
+                Some((spec, centres)) => spec
+                    .plane
+                    .attach(centres, position)
+                    .map_err(|error| err(0, error.to_string()))?,
+                None if endpoint[slot] => geometry
+                    .add_node(Node::new(position[0], position[1], position[2]))
+                    .map_err(|error| err(0, error.to_string()))?,
+                None => continue,
+            };
+            slot_to_id[slot] = Some(node);
+            if let Some(class) = classes[slot] {
+                let first = *first_node[class].get_or_insert(node);
+                if first != node {
+                    geometry
+                        .add_tie(first, node)
+                        .map_err(|error| err(0, error.to_string()))?;
+                }
+            }
         }
-        // The final node of a referenced slot: the plane node it landed on,
-        // or its own.
-        let final_id = |slot: usize| landing[slot].unwrap().unwrap_or(slot_to_id[slot]);
+        let final_id =
+            |slot: usize| slot_to_id[slot].expect("segment and port endpoints have nodes");
 
         for spec in &segment_defs {
             let mut def = SegmentDef::new(
-                NodeId(final_id(spec.a)),
-                NodeId(final_id(spec.b)),
+                final_id(spec.a),
+                final_id(spec.b),
                 spec.width,
                 spec.height,
                 spec.sigma,
@@ -2337,34 +2325,8 @@ impl DeckBuilder {
             })?;
         }
         for port in &mut ports {
-            port.positive = NodeId(final_id(port.positive.0));
-            port.negative = NodeId(final_id(port.negative.0));
-        }
-
-        // The `.equiv` classes, as ties: every member that kept a node of
-        // its own is tied to the first such member, so the class is one
-        // electrical node however many directives built it. A member nothing
-        // references has no node to tie; a class that landed on a plane
-        // already shares that plane's node.
-        let mut classes: Vec<Vec<usize>> = vec![Vec::new(); positions.len()];
-        for slot in 0..positions.len() {
-            classes[resolve(slot)].push(slot);
-        }
-        for members in &classes {
-            let nodes_of_class: Vec<usize> = members
-                .iter()
-                .filter_map(|&slot| landing[slot].map(|landed| landed.unwrap_or(slot_to_id[slot])))
-                .collect();
-            for &other in nodes_of_class.iter().skip(1) {
-                if other != nodes_of_class[0] {
-                    geometry
-                        .add_tie(NodeId(nodes_of_class[0]), NodeId(other))
-                        .map_err(|error| ParseError {
-                            line: 0,
-                            message: error.to_string(),
-                        })?;
-                }
-            }
+            port.positive = final_id(port.positive.0);
+            port.negative = final_id(port.negative.0);
         }
 
         let discretization = discretization_of(plane_subdivisions, subdivisions);
@@ -2420,6 +2382,21 @@ fn build_plane_meshes<'a>(
         plane_meshes.push((spec, centres));
     }
     Ok((plane_meshes, plane_subdivisions))
+}
+
+/// A named contact lands on its patch's tie node. Other in-plane names land
+/// on the live cell nearest their declared position.
+fn named_plane_landing(
+    plane_meshes: &[PlaneMesh],
+    node: PlaneNodeSpec,
+) -> Result<NodeId, ParseError> {
+    if let Some(index) = node.equipotential {
+        return contact_area_node(plane_meshes, node, index);
+    }
+    let (spec, centres) = &plane_meshes[node.plane];
+    spec.plane
+        .attach(centres, node.position)
+        .map_err(|error| err(0, error.to_string()))
 }
 
 /// The tie node of a named contact area (`contact equiv_rect` / `contact

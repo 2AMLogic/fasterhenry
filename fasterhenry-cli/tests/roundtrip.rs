@@ -521,6 +521,39 @@ fn read_inputs_from_text(text: &str) -> Result<fasterhenry_cli::Problem, String>
         .map_err(|error| error.to_string())
 }
 
+#[test]
+fn equiv_alone_connects_a_lead_to_a_plane_cell() {
+    for join in [".equiv Npad Nlead", ".equiv Nlead Npad"] {
+        let problem = read_inputs_from_text(&format!(
+            "\
+.units mm
+.default sigma=5.8e4
+Gsheet 0 0 0.0175 4 2 0.0175 0.035 nx=2 ny=1
+Npad x=1 y=1 z=0
+Nret x=3 y=1 z=0
+Nlead x=1 y=1 z=1
+Ntop x=1 y=1 z=2
+Evia Ntop Nlead w=0.2 h=0.2
+{join}
+.external Ntop Nret
+.freq fmin=1 fmax=1 ndec=1
+.end
+"
+        ))
+        .unwrap();
+        let geometry = &problem.geometry;
+        let via = geometry.segment(1).unwrap();
+        assert_eq!(via.b, fasterhenry::Node::new(0.001, 0.001, 0.001));
+        let z = run(&problem, None).unwrap().impedance_ohm[0][(0, 0)];
+        // There is one path: the via and the sheet's single bar in series.
+        let expected_r: f64 = geometry
+            .segments()
+            .map(|s| s.length() / (s.sigma * s.width * s.height))
+            .sum();
+        assert!((z.re - expected_r).abs() < 1e-9 * expected_r, "{join}: {z}");
+    }
+}
+
 /// Two parallel 1 × 1 × 1000 mm copper bars 10 mm apart, along y. With
 /// `equiv` empty they carry one port each; otherwise `equiv` joins two of
 /// their nodes and a single port spans both bars across x.

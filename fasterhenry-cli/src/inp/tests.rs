@@ -386,6 +386,26 @@ e2 n3 n4 w=1e-3 h=1e-3 sigma=1.0
     );
 }
 
+#[test]
+fn looking_up_a_long_equiv_chain_flattens_the_path() {
+    let mut builder = DeckBuilder::default();
+    let last = 1024;
+    for slot in 0..=last {
+        let name = format!("N{slot}");
+        builder.names.define(&name, slot, 1).unwrap();
+        if slot > 0 {
+            let previous = format!("N{}", slot - 1);
+            builder
+                .apply_equiv(&[".equiv", &name, &previous], 1)
+                .unwrap();
+        }
+    }
+    // Check the work saved on subsequent lookups without a wall-clock limit.
+    assert_eq!(builder.names.canonical(0), last);
+    assert!(builder.names.parents.iter().all(|&parent| parent == last));
+    assert_eq!(builder.names.lookup("N0", 1).unwrap(), 0);
+}
+
 /// The deck of the issue #541 report: two parallel bars whose far ends
 /// `.equiv` joins. Each bar keeps both its end points, the join is one tie
 /// between the far ends, and the result does not depend on the order of the

@@ -61,10 +61,11 @@ enforces this over every published document.
   reaches the solve as a tie. Previously every later name was relocated
   onto the first defined one, which moved a conductor's end point onto
   the other node: two parallel 1 m copper bars shorted by `.equiv N2 N4`
-  read 862.3 nH, where the ideal tie gives 1239.3 nH. Pseudonyms are
-  unchanged, and so is landing on a ground plane: a joined set holding an
-  in-plane node still lands on that plane as a whole. A segment whose two
-  ends are joined is now a conductor shorted at both ends instead of a
+  read 862.3 nH, where the ideal tie gives 1239.3 nH. A point in a plane
+  footprint can connect a lead to a cell through `.equiv` alone. A joined
+  set holding an explicit in-plane name still lands there as a whole.
+  Pseudonyms keep their previous behavior. A segment whose two ends are
+  joined is now a conductor shorted at both ends instead of a
   zero-length error on its `E` line. `counts.nodes` in a result counts
   every declared node that a reference keeps.
 
