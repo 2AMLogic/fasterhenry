@@ -43,7 +43,7 @@ Serialization omits empty `planes` and `plane_connections` arrays, `coupling`
 when it carries no group tags and truncates nothing, and `conductivity`
 when the problem has no model. Older documents round-trip unchanged.
 
-An empty `"geometry": {}` parses — both of its keys default to empty — as do
+An empty `"geometry": {}` parses — all of its keys default to empty — as do
 empty `ports` and `frequencies_hz` arrays. Such a document is rejected by the
 *solve* rather than the parse: `no ports` or `no frequencies` when either list
 is empty, and a port naming a node the geometry does not have is reported
@@ -52,17 +52,18 @@ against the port's index.
 ## `geometry`
 
 ```
-"geometry": { "nodes": [ … ], "segments": [ … ] }
+"geometry": { "nodes": [ … ], "segments": [ … ], "ties": [ … ] }
 ```
 
-Both keys default to the empty array.
+All three keys default to the empty array.
 
 Geometry is **validated as it is parsed**: a non-finite coordinate, a segment
 referring to a node that does not exist, a zero-length segment, a
-non-positive or non-finite width, height or conductivity, and a width
-direction that is zero or parallel to the segment are all rejected at parse
-time, with the index of the offending node or segment in the message. Every
-geometry that parses is therefore a valid one.
+non-positive or non-finite width, height or conductivity, a width
+direction that is zero or parallel to the segment, and a tie that names a
+node that does not exist or one node twice are all rejected at parse
+time, with the index of the offending node, segment or tie in the message.
+Every geometry that parses is therefore a valid one.
 
 ### `nodes[]`
 
@@ -72,7 +73,8 @@ A point where segments begin, end, and join.
 |---|---|---|---|
 | `x`, `y`, `z` | number | **yes** | coordinates, metres |
 
-Two segments meet at a shared **node index**. A
+Two segments meet at a shared **node index**. A [`ties`](#ties) entry joins
+two nodes electrically without a segment between them, and a
 [`plane_connections`](#plane_connections) entry can also join nodes to
 the same plane cell or patch. Equal coordinates alone do not connect nodes.
 
@@ -95,6 +97,25 @@ flows from `a` to `b`.
 its component perpendicular to the centreline is what is used. Omit it to get
 the default orientation; it is likewise left out again when a segment that
 does not set it is serialized back to JSON.
+
+### `ties[]`
+
+An optional list of node-index pairs that are one **electrical node**
+without being the same node: what an ideal connection between the two
+points would make them. Neither node moves — a segment ending on one of them
+keeps its own end point — and current passes between them as through a branch
+of zero impedance. A deck's `.equiv` between two defined nodes becomes a tie
+here.
+
+| each tie | type | required | meaning |
+|---|---|---|---|
+| `[a, b]` | array of two integers | **yes** | indices into `nodes` (0-based), two different nodes |
+
+Ties chain — `a` tied to `b` and `b` to `c` makes all three one node — and
+repeating a tie, or closing a ring of them, changes nothing. A port whose two
+terminals a tie joins has no impedance and is rejected by the solve, like a
+port on one node. The key is left out when a problem with no ties is
+serialized back to JSON, so older documents round-trip unchanged.
 
 ## `ports`
 
@@ -311,7 +332,9 @@ in `coupling.couples`.
 ## `plane_connections`
 
 Each entry binds a zero-based `geometry.nodes` index to one named plane.
-All segment ends and port terminals using that node follow the connection.
+All segment ends, port terminals and [`ties`](#ties) ends using that node
+follow the connection; a tie whose two ends then land on the same plane node
+is dropped, being that node already.
 Each node can have at most one entry. Node indices in input ports and
 segments always refer to declared nodes. The result reports resolved port terminals
 and includes the generated bars in counts and current output.

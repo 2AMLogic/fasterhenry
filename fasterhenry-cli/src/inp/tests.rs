@@ -256,7 +256,7 @@ fn dangling_assignment_is_still_an_error() {
 }
 
 #[test]
-fn equiv_compacts_the_aliased_node_away() {
+fn equiv_joins_defined_nodes_without_moving_them() {
     let deck = parse_ok(
         "\
 .units m
@@ -271,24 +271,37 @@ e2 n1b n2 w=1e-3 h=1e-3 sigma=1.0
 .end
 ",
     );
-    // The aliased node disappears; every reference — declared before or
-    // after .equiv — resolves to the canonical node n1 at the origin.
-    assert_eq!(deck.geometry.nodes().len(), 2);
+    // Both nodes survive the join, each where it was declared: n1 = 0,
+    // n1b = 1, n2 = 2. Every reference — declared before or after .equiv —
+    // stays on the node it names (issue #541; it used to be moved onto
+    // the first-defined node).
+    assert_eq!(deck.geometry.nodes().len(), 3);
+    assert_eq!(
+        deck.geometry.node(NodeId(0)),
+        Some(&Node::new(0e0, 0e0, 0e0))
+    );
+    assert_eq!(
+        deck.geometry.node(NodeId(1)),
+        Some(&Node::new(5e0, 5e0, 5e0))
+    );
     assert_eq!(
         deck.geometry.segment(0).unwrap().a,
-        Node::new(0e0, 0e0, 0e0)
+        Node::new(5e0, 5e0, 5e0)
     );
     assert_eq!(
         deck.geometry.segment(1).unwrap().a,
-        Node::new(0e0, 0e0, 0e0)
+        Node::new(5e0, 5e0, 5e0)
     );
+    // The join itself is a tie between the two nodes, and nothing else.
+    assert_eq!(deck.geometry.ties(), &[[NodeId(0), NodeId(1)]]);
+    assert_eq!(deck.geometry.electrical_nodes(), vec![0, 0, 2]);
 }
 
 #[test]
 fn equiv_joins_more_than_two_nodes() {
-    // `.equiv a b c` is `.equiv a b` followed by `.equiv a c`: every
-    // later name aliases to the first, so three declared nodes compact
-    // down to the one canonical node.
+    // `.equiv a b c` is `.equiv a b` followed by `.equiv a c`: three
+    // declared nodes become one electrical node, each at its own position,
+    // tied to the first of them in declaration order.
     let deck = parse_ok(
         "\
 .units m
@@ -304,19 +317,175 @@ e2 n3 n4 w=1e-3 h=1e-3 sigma=1.0
 .end
 ",
     );
-    assert_eq!(deck.geometry.nodes().len(), 2);
+    // n1 = 0, n2 = 1, n3 = 2, n4 = 3: all four are referenced, and each
+    // segment still ends where its own endpoint was declared.
+    assert_eq!(deck.geometry.nodes().len(), 4);
     assert_eq!(
         deck.geometry.segment(0).unwrap().a,
-        Node::new(0e0, 0e0, 0e0)
+        Node::new(5e0, 5e0, 5e0)
     );
     assert_eq!(
         deck.geometry.segment(1).unwrap().a,
-        Node::new(0e0, 0e0, 0e0)
+        Node::new(7e0, 7e0, 7e0)
+    );
+    assert_eq!(
+        deck.geometry.ties(),
+        &[[NodeId(0), NodeId(1)], [NodeId(0), NodeId(2)]]
+    );
+    assert_eq!(deck.geometry.electrical_nodes(), vec![0, 0, 0, 3]);
+    assert_eq!(
+        (deck.ports[0].positive, deck.ports[0].negative),
+        (NodeId(0), NodeId(3))
     );
 }
 
+/// A join chains through a node nothing references. `.equiv n1 n2` then
+/// `.equiv n1 n3` puts all three in one class with `n1` canonical, yet
+/// `n1` gets no node and the two segments still meet electrically.
 #[test]
-fn surviving_nodes_keep_declaration_order_across_aliases_and_unused_slots() {
+fn equiv_classes_tie_through_an_unreferenced_node() {
+    let deck = parse_ok(
+        "\
+.units m
+n1 x=0 y=0 z=0
+n2 x=5 y=5 z=5
+n3 x=7 y=7 z=7
+n4 x=1e-3 y=0 z=0
+e1 n2 n4 w=1e-3 h=1e-3 sigma=1.0
+.equiv n1 n2
+.equiv n1 n3
+e2 n3 n4 w=1e-3 h=1e-3 sigma=1.0
+.external n2 n4
+.freq fmin=1 fmax=1 ndec=1
+.end
+",
+    );
+    // n2 = 0, n3 = 1, n4 = 2.
+    assert_eq!(deck.geometry.nodes().len(), 3);
+    assert_eq!(
+        deck.geometry.node(NodeId(0)),
+        Some(&Node::new(5e0, 5e0, 5e0))
+    );
+    assert_eq!(
+        deck.geometry.node(NodeId(1)),
+        Some(&Node::new(7e0, 7e0, 7e0))
+    );
+    assert_eq!(
+        deck.geometry.segment(0).unwrap().a,
+        Node::new(5e0, 5e0, 5e0)
+    );
+    assert_eq!(
+        deck.geometry.segment(1).unwrap().a,
+        Node::new(7e0, 7e0, 7e0)
+    );
+    assert_eq!(deck.geometry.ties(), &[[NodeId(0), NodeId(1)]]);
+    assert_eq!(deck.geometry.electrical_nodes(), vec![0, 0, 2]);
+    assert_eq!(
+        (deck.ports[0].positive, deck.ports[0].negative),
+        (NodeId(0), NodeId(2))
+    );
+}
+
+/// The deck of the issue #541 report: two parallel bars whose far ends
+/// `.equiv` joins. Each bar keeps both its end points, the join is one tie
+/// between the far ends, and the result does not depend on the order of the
+/// two names, on the directive standing before or after the segments, on
+/// the case of the names, or on the mode.
+#[test]
+fn equiv_keeps_each_endpoint_where_it_was_declared_in_every_order() {
+    fn two_bars(equiv: &str, equiv_first: bool) -> String {
+        let segments = "\
+E1 N1 N2 w=0.001 h=0.001 nhinc=1 nwinc=1
+E2 N3 N4 w=0.001 h=0.001 nhinc=1 nwinc=1
+";
+        let (before, after) = if equiv_first {
+            (format!("{equiv}\n"), String::new())
+        } else {
+            (String::new(), format!("{equiv}\n"))
+        };
+        format!(
+            "\
+.units m
+.default sigma=5.8e7
+N1 x=-0.005 y=0 z=0
+N2 x=-0.005 y=1 z=0
+N3 x=0.005 y=0 z=0
+N4 x=0.005 y=1 z=0
+{before}{segments}{after}.external N1 N3
+.freq fmin=1 fmax=1 ndec=1
+.end
+"
+        )
+    }
+    let reference = parse_ok(&two_bars(".equiv N2 N4", false));
+    // N1 = 0, N2 = 1, N3 = 2, N4 = 3: no end has moved.
+    assert_eq!(
+        reference.geometry.nodes(),
+        &[
+            Node::new(-0.005, 0.0, 0.0),
+            Node::new(-0.005, 1.0, 0.0),
+            Node::new(0.005, 0.0, 0.0),
+            Node::new(0.005, 1.0, 0.0),
+        ]
+    );
+    let ends = |deck: &Deck, index: usize| {
+        let def = &deck.geometry.segment_defs()[index];
+        (def.a, def.b)
+    };
+    assert_eq!(ends(&reference, 0), (NodeId(0), NodeId(1)));
+    assert_eq!(ends(&reference, 1), (NodeId(2), NodeId(3)));
+    assert_eq!(
+        (reference.ports[0].positive, reference.ports[0].negative),
+        (NodeId(0), NodeId(2))
+    );
+    assert_eq!(reference.geometry.ties(), &[[NodeId(1), NodeId(3)]]);
+    assert_eq!(
+        reference.geometry.electrical_nodes(),
+        vec![0, 1, 2, 1],
+        "the two far ends are one electrical node, and only they"
+    );
+
+    for text in [
+        two_bars(".equiv N4 N2", false),
+        two_bars(".equiv N2 N4", true),
+        two_bars(".equiv N4 N2", true),
+        two_bars(".equiv n4 n2", true),
+    ] {
+        assert_eq!(parse_ok(&text), reference, "{text}");
+    }
+    let compat = parse_compat(&format!("title\n{}", two_bars(".equiv N2 N4", false))).unwrap();
+    assert_eq!(compat.geometry, reference.geometry);
+    assert_eq!(compat.ports, reference.ports);
+}
+
+/// A segment whose two ends `.equiv` joins is a conductor shorted at both
+/// ends — a closed turn of its own, not the zero-length segment the
+/// relocation used to make of it.
+#[test]
+fn a_segment_between_tied_nodes_is_a_closed_turn() {
+    let deck = parse_ok(
+        "\
+.units m
+n1 x=0 y=0 z=0
+n2 x=1 y=0 z=0
+n3 x=0 y=1 z=0
+e1 n1 n2 w=1 h=1 sigma=1
+e2 n3 n1 w=1 h=1 sigma=1
+.equiv n1 n2
+.external n3 n2
+.freq fmin=1 fmax=1 ndec=1
+.end
+",
+    );
+    // n1 = 0, n2 = 1, n3 = 2: the shorted bar keeps its full length.
+    assert_eq!(deck.geometry.segment(0).unwrap().length(), 1.0);
+    assert_eq!(deck.geometry.segment(1).unwrap().length(), 1.0);
+    assert_eq!(deck.geometry.ties(), &[[NodeId(0), NodeId(1)]]);
+    assert_eq!(deck.geometry.electrical_nodes(), vec![0, 0, 2]);
+}
+
+#[test]
+fn surviving_nodes_keep_declaration_order_across_joins_and_unused_slots() {
     let deck = parse_ok(
         "\
 .units m
@@ -333,23 +502,30 @@ e2 n1 n3 w=1e-3 h=1e-3 sigma=1.0
 .end
 ",
     );
-    assert_eq!(deck.geometry.nodes().len(), 2);
+    // The join keeps n1's own node next to n5's; the unused n2 and n4 still
+    // get none. n1 = 0, n3 = 1, n5 = 2.
+    assert_eq!(deck.geometry.nodes().len(), 3);
     assert_eq!(
         deck.geometry.node(NodeId(0)),
-        Some(&Node::new(1e-3, 0e0, 0e0))
+        Some(&Node::new(0e0, 0e0, 0e0))
     );
     assert_eq!(
         deck.geometry.node(NodeId(1)),
+        Some(&Node::new(1e-3, 0e0, 0e0))
+    );
+    assert_eq!(
+        deck.geometry.node(NodeId(2)),
         Some(&Node::new(2e-3, 0e0, 0e0))
     );
     let ends = |index: usize| {
         let def = &deck.geometry.segment_defs()[index];
         (def.a, def.b)
     };
-    assert_eq!(ends(0), (NodeId(1), NodeId(0)));
-    assert_eq!(ends(1), (NodeId(1), NodeId(0)));
-    assert_eq!(deck.ports[0].positive, NodeId(1));
-    assert_eq!(deck.ports[0].negative, NodeId(0));
+    assert_eq!(ends(0), (NodeId(2), NodeId(1)));
+    assert_eq!(ends(1), (NodeId(0), NodeId(1)));
+    assert_eq!(deck.ports[0].positive, NodeId(0));
+    assert_eq!(deck.ports[0].negative, NodeId(1));
+    assert_eq!(deck.geometry.ties(), &[[NodeId(0), NodeId(2)]]);
 }
 
 #[test]

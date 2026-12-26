@@ -205,8 +205,18 @@ impl Problem {
                 segment.a = nodes[segment.a.0];
                 segment.b = nodes[segment.b.0];
             }
+            // A tie follows its nodes to the plane nodes they were connected
+            // to; one whose ends now share a node is that node already.
+            let ties: Vec<[NodeId; 2]> = geometry
+                .ties()
+                .iter()
+                .filter_map(|&[a, b]| {
+                    let (a, b) = (nodes[a.0], nodes[b.0]);
+                    (a != b).then_some([a, b])
+                })
+                .collect();
             // Snapping can collapse a segment or invalidate its width direction.
-            geometry = Geometry::from_parts(geometry.nodes().to_vec(), segments)
+            geometry = Geometry::from_parts_with_ties(geometry.nodes().to_vec(), segments, ties)
                 .map_err(|e| format!("after connecting to a plane: {e}"))?;
         }
         self.geometry = geometry;

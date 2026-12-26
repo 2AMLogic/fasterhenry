@@ -1,5 +1,6 @@
 //! JSON plane declarations through the same solve paths as a deck.
 
+use fasterhenry::geometry::NodeId;
 use fasterhenry::{Solver, SolverChoice};
 use fasterhenry_cli::{
     assemble_system, read_inputs, run, run_reporting_with, run_with_currents, solver_for, Problem,
@@ -310,5 +311,81 @@ fn solver_selection_and_currents_include_the_bars() {
     assert_eq!(
         solver_for(&large, SolverChoice::Auto).unwrap(),
         Solver::Iterative
+    );
+}
+
+/// A document with a 6 × 3 cell plane under four declared nodes: node 0 on
+/// cell (0, 0), node 1 on cell (1, 2), node 2 on cell (5, 0), all three
+/// connected to the plane, and a via (node 2 to node 3) above the last.
+fn tied_document(ties: serde_json::Value) -> Value {
+    json!({
+        "geometry": {
+            "nodes": [
+                {"x": 0.0005, "y": 0.0005, "z": 0},
+                {"x": 0.0015, "y": 0.0025, "z": 0},
+                {"x": 0.0055, "y": 0.0005, "z": 0},
+                {"x": 0.0055, "y": 0.0005, "z": 0.001}
+            ],
+            "segments": [{"a": 2, "b": 3, "width": 1e-4, "height": 1e-4, "sigma": 5.8e7}],
+            "ties": ties
+        },
+        "planes": [{
+            "name": "sheet", "lo": [0,0], "hi": [0.006,0.003],
+            "z_top": 0, "thickness": 3.5e-5, "sigma": 5.8e7, "nx": 6, "ny": 3
+        }],
+        "plane_connections": [
+            {"node": 0, "plane": "sheet"},
+            {"node": 1, "plane": "sheet"},
+            {"node": 2, "plane": "sheet"}
+        ],
+        "ports": [{"positive": 3, "negative": 0}],
+        "discretization": {"uniform": {"nw": 1, "nh": 1}},
+        "frequencies_hz": [0, 1e7]
+    })
+}
+
+/// A `ties` entry follows its nodes through their plane connections: each
+/// end becomes the plane node its declared node was attached to, and the
+/// tie still reaches the solve. One whose ends land on the same plane node
+/// is that node already, and is dropped.
+#[test]
+fn ties_follow_their_nodes_onto_the_plane() {
+    let problem: Problem = serde_json::from_value(tied_document(json!([[0, 1], [2, 3]]))).unwrap();
+    let (resolved, _) = problem.resolved().unwrap();
+    // The cells follow the four declared nodes, cell (i, j) being node
+    // 4 + 3i + j: (0, 0) = 4, (1, 2) = 9, (5, 0) = 19.
+    assert_eq!(
+        resolved.geometry.ties(),
+        &[[NodeId(4), NodeId(9)], [NodeId(19), NodeId(3)]]
+    );
+    assert_eq!(resolved.ports[0].negative, NodeId(4));
+    assert_eq!(resolved.geometry.segment_defs()[0].a, NodeId(19));
+
+    // The tie across the plane is live in the solve.
+    let tied = dense(&problem);
+    let untied: Problem = serde_json::from_value(tied_document(json!([]))).unwrap();
+    let control = dense(&untied);
+    assert!(
+        (tied.impedance_ohm[1][(0, 0)] - control.impedance_ohm[1][(0, 0)]).norm()
+            > 1e-6 * control.impedance_ohm[1][(0, 0)].norm()
+    );
+
+    // A tie to another node on cell (0, 0) collapses onto that cell's node.
+    let mut doc = tied_document(json!([[0, 4]]));
+    doc["geometry"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"x": 0.0008, "y": 0.0005, "z": 0}));
+    doc["plane_connections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"node": 4, "plane": "sheet"}));
+    let collapsed: Problem = serde_json::from_value(doc).unwrap();
+    let (resolved, _) = collapsed.resolved().unwrap();
+    assert!(resolved.geometry.ties().is_empty());
+    assert_eq!(
+        dense(&collapsed).impedance_ohm,
+        control.impedance_ohm,
+        "a collapsed tie solves as no tie"
     );
 }

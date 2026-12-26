@@ -334,8 +334,12 @@ pub(crate) fn effective_geometry(
                 _ => *definition,
             })
             .collect();
-        let geometry = Geometry::from_parts(problem.geometry.nodes().to_vec(), definitions)
-            .map_err(|error| format!("conductivity: effective geometry is invalid: {error}"))?;
+        let geometry = Geometry::from_parts_with_ties(
+            problem.geometry.nodes().to_vec(),
+            definitions,
+            problem.geometry.ties().to_vec(),
+        )
+        .map_err(|error| format!("conductivity: effective geometry is invalid: {error}"))?;
         Cow::Owned(geometry)
     };
 
@@ -918,6 +922,37 @@ mod tests {
         );
         assert_eq!(geometry.nodes().len(), problem.geometry.nodes().len());
         assert!(effective < 5.8e7);
+    }
+
+    /// The rebuilt geometry keeps the ties. The loop basis is grown from it,
+    /// so a tie dropped here would quietly disconnect what the deck joined.
+    #[test]
+    fn effective_geometry_keeps_the_ties() {
+        let mut model = assignment(Material::Co, Some(0.006));
+        model.size_effects = true;
+        model.segments.push(None);
+        let mut problem = modeled(1e-6, 5.0 * NM, 5.8e7, model);
+        problem.geometry = Geometry::from_parts_with_ties(
+            vec![
+                Node::new(0.0, 0.0, 0.0),
+                Node::new(1e-5, 0.0, 0.0),
+                Node::new(2e-5, 0.0, 0.0),
+                Node::new(3e-5, 0.0, 0.0),
+            ],
+            vec![
+                SegmentDef::new(NodeId(0), NodeId(1), 1e-6, 5.0 * NM, 5.8e7),
+                SegmentDef::new(NodeId(2), NodeId(3), 1e-6, 5.0 * NM, 5.8e7),
+            ],
+            vec![[NodeId(1), NodeId(2)]],
+        )
+        .unwrap();
+        problem.ports = vec![Port::new(NodeId(0), NodeId(3))];
+        let (geometry, _) = effective_geometry(&problem).unwrap();
+        assert!(
+            !std::ptr::eq(geometry.as_ref(), &problem.geometry),
+            "σ changed"
+        );
+        assert_eq!(geometry.ties(), &[[NodeId(1), NodeId(2)]]);
     }
 
     #[test]

@@ -27,6 +27,9 @@
 //!   `V_p = φ(positive) − φ(negative)`. The port's loop runs through the
 //!   conductor from `positive` to `negative` and back through the source, so
 //!   its loop current *is* the port current.
+//! * Nodes joined by a [`Geometry::add_tie`] are one electrical node: the
+//!   loops below pass through the tie as through a branch of zero
+//!   impedance, so conductors that meet only through a tie are connected.
 //!
 //! # The loop basis
 //!
@@ -40,14 +43,16 @@
 //! 2. **Conductor loops** — a breadth-first spanning forest of the segment
 //!    graph is grown; every segment left out of it closes one loop through
 //!    the forest, realised on filament `0` of each segment involved. A
-//!    geometry without closed rings has none.
+//!    geometry without closed rings has none. A segment whose two ends are
+//!    the same electrical node — both on one node, or on two tied nodes — is
+//!    a closed ring by itself and closes one through nothing.
 //! 3. **Port loops** — for every port, the forest path from its positive to
 //!    its negative node, again on filament `0` of each segment.
 //!
 //! Families 1 and 2 are the *internal* loops (no source in them); they come
 //! first in the row order, then the port loops in port order. The
 //! construction is deterministic: it depends only on the order of nodes,
-//! segments and ports.
+//! segments, ties and ports.
 
 use std::collections::VecDeque;
 
@@ -110,7 +115,8 @@ pub enum MeshError {
         /// Number of nodes in the geometry.
         node_count: usize,
     },
-    /// Both terminals of a port are the same node.
+    /// Both terminals of a port are the same electrical node: the same node,
+    /// or two a tie joins.
     #[error("port {port} has the same node ({node}) as both terminals")]
     DegeneratePort {
         /// Index of the offending port.
@@ -175,7 +181,9 @@ impl MeshMatrix {
         Self::build_with_components(geometry, filaments_per_segment, ports).map(|(mesh, _)| mesh)
     }
 
-    /// Also returns the forest's component label for each non-isolated node.
+    /// Also returns the forest's component label for each non-isolated node,
+    /// by node index: two nodes share a label when conductor joins them,
+    /// through segments, ties, or both.
     pub(crate) fn build_with_components(
         geometry: &Geometry,
         filaments_per_segment: &[usize],
@@ -211,12 +219,15 @@ impl MeshMatrix {
             rows.extend((1..n).map(|k| vec![(first + k, 1.0), (first, -1.0)]));
         }
 
-        let forest = Forest::grow(geometry.nodes().len(), defs);
+        // The forest grows over electrical nodes: a tied node is the vertex
+        // of the node it is tied to, so a path may step through a tie.
+        let electrical = geometry.electrical_nodes();
+        let forest = Forest::grow(&electrical, defs);
         for (s, def) in defs.iter().enumerate() {
             if !forest.in_tree[s] {
                 // Forwards along the segment, then home through the forest.
                 let mut row = vec![(s, 1.0)];
-                row.extend(forest.path(def.b.0, def.a.0));
+                row.extend(forest.path(electrical[def.b.0], electrical[def.a.0]));
                 rows.push(row);
             }
         }
@@ -224,18 +235,21 @@ impl MeshMatrix {
 
         let node_count = geometry.nodes().len();
         for (port, p) in ports.iter().enumerate() {
-            let (positive, negative) = (p.positive.0, p.negative.0);
-            if let Some(&node) = [positive, negative].iter().find(|&&n| n >= node_count) {
+            if let Some(&node) = [p.positive.0, p.negative.0]
+                .iter()
+                .find(|&&n| n >= node_count)
+            {
                 return Err(MeshError::UnknownPortNode {
                     port,
                     node,
                     node_count,
                 });
             }
+            let (positive, negative) = (electrical[p.positive.0], electrical[p.negative.0]);
             if positive == negative {
                 return Err(MeshError::DegeneratePort {
                     port,
-                    node: positive,
+                    node: p.positive.0,
                 });
             }
             match (forest.component[positive], forest.component[negative]) {
@@ -243,8 +257,8 @@ impl MeshMatrix {
                 _ => {
                     return Err(MeshError::PortNotConnected {
                         port,
-                        positive,
-                        negative,
+                        positive: p.positive.0,
+                        negative: p.negative.0,
                     })
                 }
             }
@@ -256,13 +270,16 @@ impl MeshMatrix {
                 entry.0 = first_branch[entry.0];
             }
         }
+        let node_component = (0..node_count)
+            .map(|node| forest.component[electrical[node]])
+            .collect();
         Ok((
             Self {
                 rows,
                 branch_count,
                 internal_count,
             },
-            forest.component,
+            node_component,
         ))
     }
 
@@ -313,23 +330,28 @@ impl MeshMatrix {
     }
 }
 
-/// Breadth-first spanning forest of the segment graph.
+/// Breadth-first spanning forest of the segment graph over electrical nodes.
 struct Forest {
     /// For every non-root node reached: its parent, the tree segment joining
     /// them, and whether that segment is oriented parent → node.
     parent: Vec<Option<(usize, usize, bool)>>,
     depth: Vec<usize>,
-    /// Connected component of every node that has at least one segment.
+    /// Connected component of every non-isolated node.
     component: Vec<Option<usize>>,
     in_tree: Vec<bool>,
 }
 
 impl Forest {
-    fn grow(node_count: usize, defs: &[SegmentDef]) -> Self {
+    /// Grows the forest of the graph whose vertices are the electrical nodes
+    /// of a geometry — `electrical[node]` is the vertex each node is — and
+    /// whose edges are its `defs`.
+    fn grow(electrical: &[usize], defs: &[SegmentDef]) -> Self {
+        let node_count = electrical.len();
         let mut adjacency = vec![Vec::new(); node_count];
         for (s, def) in defs.iter().enumerate() {
-            adjacency[def.a.0].push((def.b.0, s, true));
-            adjacency[def.b.0].push((def.a.0, s, false));
+            let (a, b) = (electrical[def.a.0], electrical[def.b.0]);
+            adjacency[a].push((b, s, true));
+            adjacency[b].push((a, s, false));
         }
         let mut forest = Self {
             parent: vec![None; node_count],
@@ -592,5 +614,156 @@ mod tests {
                 negative: 2
             })
         );
+    }
+
+    /// Net current leaving every electrical node when loop `row` carries
+    /// unit current: what a tie carries shows up as a flow between the
+    /// nodes it joins, not as a branch.
+    fn electrical_divergence(
+        geometry: &Geometry,
+        electrical: &[usize],
+        per_segment: &[usize],
+        row: &[(usize, f64)],
+    ) -> Vec<f64> {
+        let owner: Vec<usize> = per_segment
+            .iter()
+            .enumerate()
+            .flat_map(|(s, &n)| std::iter::repeat_n(s, n))
+            .collect();
+        let mut divergence = vec![0.0; electrical.len()];
+        for &(branch, sign) in row {
+            let def = geometry.segment_defs()[owner[branch]];
+            divergence[electrical[def.a.0]] += sign;
+            divergence[electrical[def.b.0]] -= sign;
+        }
+        divergence
+    }
+
+    /// The first branch of segment `s` when each segment contributes
+    /// `per_segment[s]` filaments.
+    fn first_branch(per_segment: &[usize], s: usize) -> usize {
+        per_segment[..s].iter().sum()
+    }
+
+    /// Two bars that meet nowhere are connected by a tie between one end
+    /// of each: the port across both closes through the tie, on the two
+    /// segments alone, and every node of both bars is one conductor.
+    #[test]
+    fn a_tie_connects_what_it_joins() {
+        let mut two_bars = geometry(
+            &[
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [3.0, 0.0, 0.0],
+            ],
+            &[(0, 1), (2, 3)],
+        );
+        assert_eq!(
+            MeshMatrix::build(&two_bars, &[1, 1], &[Port::new(NodeId(0), NodeId(3))]),
+            Err(MeshError::PortNotConnected {
+                port: 0,
+                positive: 0,
+                negative: 3
+            })
+        );
+
+        two_bars.add_tie(NodeId(1), NodeId(2)).unwrap();
+        let (mesh, components) = MeshMatrix::build_with_components(
+            &two_bars,
+            &[1, 1],
+            &[Port::new(NodeId(0), NodeId(3))],
+        )
+        .unwrap();
+        assert_eq!(mesh.internal_count(), 0, "a tie adds no loop by itself");
+        assert_eq!(mesh.row(0), &[(0, 1.0), (1, 1.0)]);
+        assert_eq!(components, vec![Some(0); 4]);
+
+        // A port on the tied nodes themselves is a port shorted by the tie.
+        assert_eq!(
+            MeshMatrix::build(&two_bars, &[1, 1], &[Port::new(NodeId(1), NodeId(2))]),
+            Err(MeshError::DegeneratePort { port: 0, node: 1 })
+        );
+    }
+
+    /// Ties chain, and close rings. The fixture's floating bar, tied across
+    /// the ring's first segment at both ends, becomes a second path between
+    /// the same two electrical nodes: one more independent, closed loop,
+    /// made of that bar and the segment it parallels.
+    #[test]
+    fn ties_chain_and_close_rings() {
+        let mut tied = ring_with_stub_and_floating_bar();
+        tied.add_tie(NodeId(5), NodeId(1)).unwrap();
+        tied.add_tie(NodeId(6), NodeId(0)).unwrap();
+        let electrical = tied.electrical_nodes();
+        assert_eq!(electrical, vec![0, 1, 2, 3, 4, 1, 0]);
+
+        let per_segment = [3, 1, 2, 4, 2, 3];
+        let ports = [
+            Port::new(NodeId(1), NodeId(4)),
+            Port::new(NodeId(5), NodeId(3)),
+        ];
+        let (mesh, components) =
+            MeshMatrix::build_with_components(&tied, &per_segment, &ports).unwrap();
+
+        // Five electrical nodes where there were seven, in one conductor.
+        let branches: usize = per_segment.iter().sum();
+        assert_eq!(mesh.internal_count(), branches - 5 + 1);
+        assert_eq!(mesh.port_count(), 2);
+        assert_eq!(components, vec![Some(0); 7]);
+
+        for i in 0..mesh.loop_count() {
+            let mut expected = vec![0.0; electrical.len()];
+            if let Some(p) = i.checked_sub(mesh.internal_count()) {
+                expected[electrical[ports[p].positive.0]] = 1.0;
+                expected[electrical[ports[p].negative.0]] = -1.0;
+            }
+            assert_eq!(
+                electrical_divergence(&tied, &electrical, &per_segment, mesh.row(i)),
+                expected,
+                "loop {i}"
+            );
+        }
+        assert_eq!(dense(&mesh).rank(1e-9), mesh.loop_count());
+        let parallel = [
+            (first_branch(&per_segment, 5), 1.0),
+            (first_branch(&per_segment, 0), 1.0),
+        ];
+        assert!(
+            (0..mesh.internal_count()).any(|i| mesh.row(i) == parallel),
+            "the bar parallels segment 0"
+        );
+    }
+
+    /// A segment whose ends are tied is a closed ring of its own: one loop
+    /// through the segment and back through the tie, touching no other.
+    #[test]
+    fn a_segment_across_a_tie_is_a_loop_of_its_own() {
+        let mut shorted = geometry(
+            &[
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [3.0, 0.0, 0.0],
+            ],
+            &[(0, 1), (2, 3)],
+        );
+        shorted.add_tie(NodeId(0), NodeId(1)).unwrap();
+        let electrical = shorted.electrical_nodes();
+        assert_eq!(electrical, vec![0, 0, 2, 3]);
+        let (mesh, components) = MeshMatrix::build_with_components(
+            &shorted,
+            &[1, 1],
+            &[Port::new(NodeId(2), NodeId(3))],
+        )
+        .unwrap();
+        assert_eq!(mesh.internal_count(), 1);
+        assert_eq!(mesh.row(0), &[(0, 1.0)]);
+        assert_eq!(mesh.row(1), &[(1, 1.0)]);
+        assert_eq!(
+            electrical_divergence(&shorted, &electrical, &[1, 1], mesh.row(0)),
+            vec![0.0; 4]
+        );
+        assert_eq!(components, vec![Some(0), Some(0), Some(1), Some(1)]);
     }
 }

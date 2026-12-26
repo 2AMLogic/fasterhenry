@@ -152,7 +152,7 @@ one row per filament per frequency:
 | column | unit | meaning |
 |---|---|---|
 | `frequency_hz` | Hz | sweep frequency |
-| `filament`, `segment`, `conductor` | – | indices; a conductor is a connected component of the segment graph |
+| `filament`, `segment`, `conductor` | – | indices; a conductor is a connected component of the segment graph, segments joined by a tie included |
 | `x_m`, `y_m`, `z_m` | m | filament centroid |
 | `current_re_a`, `current_im_a`, `current_abs_a` | A | complex phasor current, positive from the segment's `a` node to `b` |
 | `j_abs_a_per_m2` | A/m² | `\|I\|/(w·h)` of the filament |

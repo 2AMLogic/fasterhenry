@@ -23,7 +23,8 @@
 //!   the same quantity is `|I|²·R`, i.e. twice the value reported here is
 //!   obtained by scaling the excitation by `√2`.
 //! * A *conductor* is a connected component of the segment graph (segments
-//!   sharing a node); its index is the order of its first segment.
+//!   sharing a node, or meeting through a tie); its index is the order of
+//!   its first segment.
 //!
 //! # Power balance
 //!
