@@ -462,7 +462,6 @@ Wall 11.43 s (11.33–11.47); 5 GMRES iterations; 15 operator products (1 set-up
 | preconditioner apply | — | — | 0.000 | 0.000 (0.000–0.000) | 0.0 |
 | GMRES vector work | — | — | 0.004 | 0.004 (0.004–0.004) | 0.0 |
 | remainder | — | — | — | 0.026 (0.026–0.036) | 0.2 |
-test stage::profile::solve_stage_profile ... ok
 
 Shown: repeat 2 of 3, the repeat with the median wall time. Wall by repeat, in run order: 11.33, 11.43, 11.47 s.
 

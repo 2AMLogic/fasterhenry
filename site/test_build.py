@@ -354,6 +354,14 @@ class Benchmarks(unittest.TestCase):
         self.assertIn("relative difference", self.html)
         self.assertIn("7.3e-4", self.html)
 
+    def test_solve_profile_tables_contain_only_rows_before_the_repeat_note(self):
+        tables = re.findall(r"^\| stage \|[^\n]*\n(.*?)(?=^Shown: repeat )",
+                            self.doc, flags=re.M | re.S)
+        self.assertEqual(len(tables), 6)
+        for table in tables:
+            for row in table.rstrip().splitlines():
+                self.assertTrue(row.startswith("|") and row.endswith("|"), row)
+
     def test_empty_criterion_block_is_omitted(self):
         synthetic = re.sub(
             r"<!-- bench-table:begin -->.*?<!-- bench-table:end -->",
