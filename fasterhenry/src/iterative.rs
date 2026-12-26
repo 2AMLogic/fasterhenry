@@ -311,6 +311,8 @@ impl IterativeSystem {
         };
         let z = (&z + z.transpose()).map(|e| e * 0.5);
         if z.iter().all(|e| e.re.is_finite() && e.im.is_finite()) {
+            #[cfg(test)]
+            crate::stage::record_gmres_iterations(&outcomes);
             Ok(IterativeSolution {
                 impedance: z,
                 gmres: outcomes,

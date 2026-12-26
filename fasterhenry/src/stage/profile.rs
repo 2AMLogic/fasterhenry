@@ -10,6 +10,8 @@
 //! filaments), `FASTERHENRY_PROFILE_THREADS` (default: one, then every
 //! thread available to the process) and `FASTERHENRY_PROFILE_REPEATS`
 //! (default 3) narrow or widen the run.
+//! Each table shows the repeat with the median wall time (the lower middle
+//! repeat for an even count), with min–max ranges across all repeats.
 //!
 //! # Attribution
 //!
@@ -30,6 +32,7 @@ use nalgebra::DMatrix;
 use num_complex::Complex64;
 
 use super::{Phase, Stage};
+use crate::gmres::GmresOutcome;
 use crate::{Discretization, Geometry, IterativeParams, IterativeSystem, Node, Port, SegmentDef};
 
 /// Conductivity of copper, in siemens per metre.
@@ -49,7 +52,13 @@ struct Interval {
 
 struct Recorder {
     phase: Mutex<Phase>,
-    intervals: Mutex<Vec<Interval>>,
+    samples: Mutex<Samples>,
+}
+
+#[derive(Default)]
+struct Samples {
+    intervals: Vec<Interval>,
+    iterations: usize,
 }
 
 thread_local! {
@@ -73,7 +82,7 @@ pub(crate) fn timed<T>(stage: Stage, f: impl FnOnce() -> T) -> T {
     let start = Instant::now();
     let value = f();
     let end = Instant::now();
-    lock(&recorder.intervals).push(Interval {
+    lock(&recorder.samples).intervals.push(Interval {
         stage,
         phase,
         start,
@@ -91,6 +100,16 @@ pub(crate) fn in_phase<T>(phase: Phase, f: impl FnOnce() -> T) -> T {
     let value = f();
     *lock(&recorder.phase) = previous;
     value
+}
+
+/// Records the solver's iteration count across the ports it solved.
+pub(crate) fn record_gmres_iterations(outcomes: &[GmresOutcome]) {
+    if let Some(recorder) = recorder() {
+        lock(&recorder.samples).iterations += outcomes
+            .iter()
+            .map(|outcome| outcome.iterations)
+            .sum::<usize>();
+    }
 }
 
 /// The share of the wall clock of each interval `(start, end)`: every
@@ -154,14 +173,10 @@ impl Run {
 
 /// `assemble` + `sweep(&[1 MHz])` as the scaling bench runs them, returning
 /// `Z`.
-fn solve(geometry: &Geometry, port: Port) -> DMatrix<Complex64> {
-    let system = IterativeSystem::assemble(
-        geometry,
-        &[port],
-        &Discretization::uniform(2, 2),
-        &IterativeParams::default(),
-    )
-    .expect("assemble");
+fn solve(geometry: &Geometry, port: Port, params: &IterativeParams) -> DMatrix<Complex64> {
+    let system =
+        IterativeSystem::assemble(geometry, &[port], &Discretization::uniform(2, 2), params)
+            .expect("assemble");
     let result = system.sweep(&[FREQUENCY_HZ]).expect("sweep");
     result.impedance_ohm[0].clone()
 }
@@ -172,14 +187,17 @@ fn profile_run(
     recorder: &Recorder,
     geometry: &Geometry,
     port: Port,
+    params: &IterativeParams,
 ) -> Run {
-    lock(&recorder.intervals).clear();
     let (wall, z) = pool.install(|| {
         let start = Instant::now();
-        let z = solve(geometry, port.clone());
+        let z = solve(geometry, port, params);
         (start.elapsed().as_secs_f64(), z)
     });
-    let intervals = std::mem::take(&mut *lock(&recorder.intervals));
+    let Samples {
+        intervals,
+        iterations,
+    } = std::mem::take(&mut *lock(&recorder.samples));
     let origin = intervals.iter().map(|i| i.start).min().expect("intervals");
     let spans: Vec<(f64, f64)> = intervals
         .iter()
@@ -192,7 +210,6 @@ fn profile_run(
         .collect();
     let mut seconds = [[0.0; 3]; ROWS.len()];
     let mut products = [0; 3];
-    let mut preconditioned = 0;
     for (interval, share) in intervals.iter().zip(shares(&spans)) {
         let row = ROWS
             .iter()
@@ -205,24 +222,21 @@ fn profile_run(
         seconds[row][phase] += share;
         // Every operator product has exactly one near-field product.
         products[phase] += usize::from(interval.stage == Stage::NearProduct);
-        preconditioned += usize::from(interval.stage == Stage::Precondition);
     }
     Run {
         wall,
         seconds,
         products,
-        // One preconditioner application per iteration and one per restart
-        // cycle's correction; these solves converge in a single cycle.
-        iterations: preconditioned - 1,
+        iterations,
         z,
     }
 }
 
 /// `repeats` profiled runs of the meander of `bars` on `threads` threads.
-fn profile(bars: usize, threads: usize, repeats: usize) -> Vec<Run> {
+fn profile(bars: usize, threads: usize, repeats: usize, params: &IterativeParams) -> Vec<Run> {
     let recorder = Arc::new(Recorder {
         phase: Mutex::new(Phase::Setup),
-        intervals: Mutex::new(Vec::new()),
+        samples: Mutex::default(),
     });
     let installed = Arc::clone(&recorder);
     let pool = rayon::ThreadPoolBuilder::new()
@@ -232,23 +246,25 @@ fn profile(bars: usize, threads: usize, repeats: usize) -> Vec<Run> {
         .expect("thread pool");
     let (geometry, port) = meander::meander(bars);
     (0..repeats)
-        .map(|_| profile_run(&pool, &recorder, &geometry, port.clone()))
+        .map(|_| profile_run(&pool, &recorder, &geometry, port.clone(), params))
         .collect()
 }
 
-/// `(median, min, max)`.
-fn spread(mut values: Vec<f64>) -> (f64, f64, f64) {
-    values.sort_by(f64::total_cmp);
-    let n = values.len();
-    let median = 0.5 * (values[(n - 1) / 2] + values[n / 2]);
-    (median, values[0], values[n - 1])
+fn range(selected: f64, values: impl Iterator<Item = f64>) -> (f64, f64) {
+    values.fold((selected, selected), |(min, max), value| {
+        (min.min(value), max.max(value))
+    })
 }
 
 fn table(bars: usize, threads: usize, runs: &[Run]) -> String {
+    assert!(!runs.is_empty(), "the table needs at least one repeat");
     let filaments = bars * (bars + 1) * 4;
-    let first = &runs[0];
-    let products: usize = first.products.iter().sum();
-    let (wall, low, high) = spread(runs.iter().map(|r| r.wall).collect());
+    let mut by_wall: Vec<_> = runs.iter().collect();
+    by_wall.sort_by(|a, b| a.wall.total_cmp(&b.wall));
+    let selected = by_wall[(runs.len() - 1) / 2];
+    let wall = selected.wall;
+    let (low, high) = range(wall, runs.iter().map(|r| r.wall));
+    let products: usize = selected.products.iter().sum();
     let mut out = format!(
         "\n#### {filaments} filaments ({bars} bars), {threads} thread(s), {} repeats\n\n\
          Wall {wall:.2} s ({low:.2}–{high:.2}); {} GMRES iterations; {products} operator \
@@ -256,40 +272,42 @@ fn table(bars: usize, threads: usize, runs: &[Run]) -> String {
          | stage | set-up s | residual s | iterations s | total s (min–max) | % of wall |\n\
          |---|---|---|---|---|---|\n",
         runs.len(),
-        first.iterations,
-        first.products[0],
-        first.products[1],
-        first.products[2],
+        selected.iterations,
+        selected.products[0],
+        selected.products[1],
+        selected.products[2],
     );
-    let mut line = |name: &str, phases: [Option<f64>; 3], totals: Vec<f64>| {
-        let cell = |v: Option<f64>| v.map_or("—".to_string(), |v| format!("{v:.3}"));
-        let (median, min, max) = spread(totals.clone());
-        let percent = spread(
-            totals
-                .iter()
-                .zip(runs)
-                .map(|(t, r)| 100.0 * t / r.wall)
-                .collect(),
-        )
-        .0;
+    let mut line = |name: &str, phases: [f64; 3], total: f64, (min, max): (f64, f64)| {
+        let cell = |v: f64| {
+            if v > 0.0 {
+                format!("{v:.3}")
+            } else {
+                "—".to_string()
+            }
+        };
+        let percent = 100.0 * total / wall;
         out += &format!(
-            "| {name} | {} | {} | {} | {median:.3} ({min:.3}–{max:.3}) | {percent:.1} |\n",
+            "| {name} | {} | {} | {} | {total:.3} ({min:.3}–{max:.3}) | {percent:.1} |\n",
             cell(phases[0]),
             cell(phases[1]),
             cell(phases[2]),
         );
     };
     for (row, (_, name)) in ROWS.iter().enumerate() {
-        let phases = [0, 1, 2].map(|p| {
-            let median = spread(runs.iter().map(|r| r.seconds[row][p]).collect()).0;
-            (median > 0.0).then_some(median)
-        });
-        line(name, phases, runs.iter().map(|r| r.row(row)).collect());
+        let total = selected.row(row);
+        line(
+            name,
+            selected.seconds[row],
+            total,
+            range(total, runs.iter().map(|r| r.row(row))),
+        );
     }
+    let remainder = selected.remainder();
     line(
         "remainder",
-        [None; 3],
-        runs.iter().map(Run::remainder).collect(),
+        [0.0; 3],
+        remainder,
+        range(remainder, runs.iter().map(Run::remainder)),
     );
     out
 }
@@ -319,7 +337,7 @@ fn solve_stage_profile() {
             if count > available {
                 println!("warning: {count} threads asked for, {available} available");
             }
-            let runs = profile(bars, count, repeats);
+            let runs = profile(bars, count, repeats, &IterativeParams::default());
             println!("{}", table(bars, count, &runs));
             let z = runs[0].z[(0, 0)];
             println!("Z = {:.17e} + {:.17e}i ohm", z.re, z.im);
@@ -334,9 +352,10 @@ fn solve_stage_profile() {
 #[test]
 fn profile_accounts_for_the_run_and_leaves_z_alone() {
     let (geometry, port) = meander::meander(8);
-    let normal = solve(&geometry, port.clone());
+    let params = IterativeParams::default();
+    let normal = solve(&geometry, port, &params);
     for threads in [1, 3] {
-        let runs = profile(8, threads, 1);
+        let runs = profile(8, threads, 1, &params);
         let run = &runs[0];
         for (a, b) in run.z.iter().zip(normal.iter()) {
             assert_eq!(a.re.to_bits(), b.re.to_bits());
@@ -355,6 +374,50 @@ fn profile_accounts_for_the_run_and_leaves_z_alone() {
         assert!(run.remainder() >= -1e-9, "rows exceed the wall time");
         assert!(table(8, threads, &runs).contains("| remainder |"));
     }
+}
+
+#[test]
+fn profile_counts_iterations_through_restarts() {
+    let mut params = IterativeParams::default();
+    params.gmres.restart = 1;
+    for run in profile(8, 1, 2, &params) {
+        assert!(run.iterations > 1);
+        // One true residual before the first cycle and one after each
+        // single-iteration cycle, each with two real products.
+        assert_eq!(
+            run.products,
+            [1, 2 * (run.iterations + 1), 2 * run.iterations]
+        );
+    }
+}
+
+#[test]
+fn table_uses_one_repeat_for_all_displayed_values() {
+    let run = |wall, near, spread, convolve, iterations| {
+        let mut seconds = [[0.0; 3]; ROWS.len()];
+        seconds[7][0] = near;
+        seconds[8][1] = spread;
+        seconds[9] = convolve;
+        Run {
+            wall,
+            seconds,
+            products: [1, 4, 2 * iterations],
+            iterations,
+            z: DMatrix::zeros(0, 0),
+        }
+    };
+    let runs = [
+        run(12.5, 5.0, 0.0, [2.0, 0.0, 4.0], 6),
+        run(10.0, 0.0, 5.0, [1.0, 0.0, 3.0], 5),
+        run(8.5, 4.0, 4.0, [0.0; 3], 4),
+    ];
+    let report = table(1, 1, &runs);
+    assert!(report.contains("Wall 10.00 s (8.50–12.50); 5 GMRES iterations; 15 operator products"));
+    assert!(report.contains("| near-field product | — | — | — | 0.000 (0.000–5.000) | 0.0 |"));
+    assert!(report.contains("| spreading | — | 5.000 | — | 5.000 (0.000–5.000) | 50.0 |"));
+    assert!(report.contains("| FFT convolution | 1.000 | — | 3.000 | 4.000 (0.000–6.000) | 40.0 |"));
+    assert!(report.contains("| remainder | — | — | — | 1.000 (0.500–1.500) | 10.0 |"));
+    assert!(table(1, 1, &runs[..2]).contains("Wall 10.00 s (10.00–12.50); 5 GMRES iterations"));
 }
 
 #[test]

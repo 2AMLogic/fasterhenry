@@ -48,7 +48,7 @@ pub(crate) enum Stage {
 pub(crate) enum Phase {
     /// Assembly, including the port columns' operator products.
     Setup,
-    /// GMRES's initial and final true-residual products.
+    /// GMRES's initial and per-cycle true-residual products.
     Residual,
     /// The Arnoldi iterations and the rest of the GMRES solve.
     Iteration,
@@ -69,7 +69,7 @@ pub(crate) fn in_phase<T>(_phase: Phase, f: impl FnOnce() -> T) -> T {
 }
 
 #[cfg(test)]
-pub(crate) use profile::{in_phase, timed};
+pub(crate) use profile::{in_phase, record_gmres_iterations, timed};
 
 #[cfg(test)]
 mod profile;
