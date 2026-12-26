@@ -11,8 +11,21 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Entries
 
+### 2026-12-26
+
+- **PR #546**: chore(loom): resync installed Loom to v0.20.187
+- **PR #544**: fix: .equiv joins defined nodes without moving them
+- **PR #545**: docs: publish the paired one-thread and all-thread solve profile (#527)
+- **PR #543**: perf(pfft): build the spread table in the offsets array itself
+- **PR #535**: Profile where the pFFT + GMRES solve spends its time (one thread)
+- **PR #540**: chore(loom): resync installed Loom to v0.20.186
+- **Issue #541** (closed): .equiv on distinct-coordinate nodes relocates segment 3D endpoints onto the canonical node, skewing conductor geometry
+- **Issue #527** (closed): Measure where the pFFT + GMRES solve spends its time at 10 000 to 30 000 filaments
+- **Issue #542** (closed): Remove two temporary arrays when building the pFFT spread table
+
 ### 2026-12-25
 
+- **PR #539**: chore(loom): resync installed Loom to v0.20.184
 - **PR #537**: feat: broadband SPICE subcircuit from the modal reduction, valid over a stated band (#525)
 - **PR #536**: refactor(wasm): collapse the payload's TimingMs to total_ms
 - **Issue #525** (closed): Export a broadband SPICE subcircuit from the modal reduction, valid over a stated band
@@ -308,8 +321,4 @@ Chronological record of completed work in this repository, maintained by the Gui
 ### 2026-10-31
 
 - **PR #227**: chore(loom): resync installed Loom to v0.19.1236
-
-### 2026-10-26
-
-- **PR #225**: chore(loom): resync installed Loom to v0.19.1227
 
