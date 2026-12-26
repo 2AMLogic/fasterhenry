@@ -4,7 +4,10 @@
 //! The model follows the PEEC discretization of Ruehli and of Kamon, Tsuk &
 //! White (IEEE T-MTT 1994, §II): a conductor is a chain of straight segments,
 //! each a rectangular bar of uniform conductivity running between two nodes.
-//! Segments that share a node are electrically connected there.
+//! Segments that share a node are electrically connected there, and so are
+//! segments ending on nodes joined by a [tie](Geometry::add_tie): two distinct
+//! points that are one electrical node, as an ideal connection between them
+//! would make them.
 //!
 //! # Units
 //!
@@ -18,6 +21,8 @@
 //! its two nodes. The rotation of the rectangular cross-section about that
 //! axis is fixed by the *width direction*, see [`Segment::width_dir`] and
 //! [`Segment::basis`].
+
+use std::cmp::Ordering;
 
 use nalgebra::Vector3;
 use serde::{Deserialize, Serialize};
@@ -355,20 +360,45 @@ pub enum GeometryError {
         /// What is wrong with it.
         reason: SegmentError,
     },
+    /// A tie refers to a node the geometry does not contain.
+    #[error("tie {tie} refers to node {node}, but the geometry has only {node_count} nodes")]
+    DanglingTie {
+        /// Index of the offending tie.
+        tie: usize,
+        /// The node index that does not exist.
+        node: usize,
+        /// Number of nodes in the geometry.
+        node_count: usize,
+    },
+    /// A tie joins a node to itself.
+    #[error("tie {tie} joins node {node} to itself")]
+    DegenerateTie {
+        /// Index of the offending tie.
+        tie: usize,
+        /// The node index named twice.
+        node: usize,
+    },
 }
 
-/// A validated set of nodes and the segments connecting them.
+/// A validated set of nodes, the segments connecting them, and the ties
+/// between them.
 ///
 /// Every `Geometry` value is valid: [`add_node`](Self::add_node),
-/// [`add_segment`](Self::add_segment), [`from_parts`](Self::from_parts) and
-/// deserialization all reject non-finite nodes, dangling node references,
-/// zero-length segments and non-positive dimensions, so the accessors are
+/// [`add_segment`](Self::add_segment), [`add_tie`](Self::add_tie),
+/// [`from_parts`](Self::from_parts) and deserialization all reject
+/// non-finite nodes, dangling node references, zero-length segments,
+/// non-positive dimensions and degenerate ties, so the accessors are
 /// infallible.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "GeometryParts")]
 pub struct Geometry {
     nodes: Vec<Node>,
     segments: Vec<SegmentDef>,
+    /// Every tie as the pair of nodes it joins; see [`add_tie`](Self::add_tie).
+    /// Left out of the document when there are none, so one written before
+    /// ties existed reads unchanged.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ties: Vec<[NodeId; 2]>,
 }
 
 /// Unvalidated wire form of a [`Geometry`], used to validate on deserialize.
@@ -379,13 +409,15 @@ struct GeometryParts {
     nodes: Vec<Node>,
     #[serde(default)]
     segments: Vec<SegmentDef>,
+    #[serde(default)]
+    ties: Vec<[NodeId; 2]>,
 }
 
 impl TryFrom<GeometryParts> for Geometry {
     type Error = GeometryError;
 
     fn try_from(parts: GeometryParts) -> Result<Self, Self::Error> {
-        Self::from_parts(parts.nodes, parts.segments)
+        Self::from_parts_with_ties(parts.nodes, parts.segments, parts.ties)
     }
 }
 
@@ -398,12 +430,25 @@ impl Geometry {
     /// Builds a geometry from its nodes and segment definitions, validating
     /// all of them. Reports the first problem found.
     pub fn from_parts(nodes: Vec<Node>, segments: Vec<SegmentDef>) -> Result<Self, GeometryError> {
+        Self::from_parts_with_ties(nodes, segments, Vec::new())
+    }
+
+    /// [`from_parts`](Self::from_parts), also joining each pair in `ties`
+    /// electrically; see [`add_tie`](Self::add_tie).
+    pub fn from_parts_with_ties(
+        nodes: Vec<Node>,
+        segments: Vec<SegmentDef>,
+        ties: Vec<[NodeId; 2]>,
+    ) -> Result<Self, GeometryError> {
         let mut geometry = Self::new();
         for node in nodes {
             geometry.add_node(node)?;
         }
         for segment in segments {
             geometry.add_segment(segment)?;
+        }
+        for [a, b] in ties {
+            geometry.add_tie(a, b)?;
         }
         Ok(geometry)
     }
@@ -434,6 +479,89 @@ impl Geometry {
             })?;
         self.segments.push(def);
         Ok(index)
+    }
+
+    /// Adds an electrical tie between two distinct existing nodes and
+    /// returns its index.
+    ///
+    /// A tie makes its two nodes one electrical node — what an ideal
+    /// connection between them would — without moving either: a segment
+    /// ending on one of them keeps its own end point, and the loop basis
+    /// ([`crate::mesh`]) routes current through the tie. Conductors that
+    /// meet through a tie are one conductor.
+    ///
+    /// Fails — leaving the geometry unchanged — if either node id is
+    /// dangling or both name the same node. Ties are idempotent: repeating
+    /// one, or closing a ring of them, changes nothing.
+    ///
+    /// ```
+    /// # use fasterhenry::{Geometry, Node, SegmentDef};
+    /// let mut geometry = Geometry::new();
+    /// let a = geometry.add_node(Node::new(0.0, 0.0, 0.0))?;
+    /// let b = geometry.add_node(Node::new(1.0, 0.0, 0.0))?;
+    /// let c = geometry.add_node(Node::new(2.0, 0.0, 0.0))?;
+    /// geometry.add_segment(SegmentDef::new(a, b, 1e-3, 1e-3, 5.8e7))?;
+    /// geometry.add_segment(SegmentDef::new(b, c, 1e-3, 1e-3, 5.8e7))?;
+    /// geometry.add_tie(a, c)?;
+    /// // a and c are one electrical node; b, which a segment joins them
+    /// // through, keeps its own.
+    /// assert_eq!(geometry.electrical_nodes(), vec![0, 1, 0]);
+    /// # Ok::<(), fasterhenry::GeometryError>(())
+    /// ```
+    pub fn add_tie(&mut self, a: NodeId, b: NodeId) -> Result<usize, GeometryError> {
+        let index = self.ties.len();
+        for node in [a.0, b.0] {
+            if node >= self.nodes.len() {
+                return Err(GeometryError::DanglingTie {
+                    tie: index,
+                    node,
+                    node_count: self.nodes.len(),
+                });
+            }
+        }
+        if a == b {
+            return Err(GeometryError::DegenerateTie {
+                tie: index,
+                node: a.0,
+            });
+        }
+        self.ties.push([a, b]);
+        Ok(index)
+    }
+
+    /// Every tie as the pair of nodes it joins, in the order they were added.
+    pub fn ties(&self) -> &[[NodeId; 2]] {
+        &self.ties
+    }
+
+    /// For every node, the smallest index among the nodes it is
+    /// electrically one with — its own when no tie joins it to another.
+    ///
+    /// Two nodes share a label exactly when current can pass from one to
+    /// the other without a segment: they are the same node, or a chain of
+    /// ties joins them.
+    pub fn electrical_nodes(&self) -> Vec<usize> {
+        fn find(root: &mut [usize], mut node: usize) -> usize {
+            while root[node] != node {
+                root[node] = root[root[node]];
+                node = root[node];
+            }
+            node
+        }
+        // The smaller index always becomes the root, so a class's root is
+        // its first node.
+        let mut root: Vec<usize> = (0..self.nodes.len()).collect();
+        for &[a, b] in &self.ties {
+            let (ra, rb) = (find(&mut root, a.0), find(&mut root, b.0));
+            match ra.cmp(&rb) {
+                Ordering::Less => root[rb] = ra,
+                Ordering::Greater => root[ra] = rb,
+                Ordering::Equal => {}
+            }
+        }
+        (0..self.nodes.len())
+            .map(|node| find(&mut root, node))
+            .collect()
     }
 
     /// All nodes, indexable by [`NodeId`]`.0`.
@@ -826,6 +954,104 @@ mod tests {
             Err(GeometryError::NonFiniteNode { node: 0 })
         );
         assert!(g.nodes().is_empty());
+    }
+
+    /// A tie joins two distinct existing nodes and nothing else: it is kept
+    /// in order, reported by `ties`, and leaves the nodes and the segments
+    /// as they were. A dangling or degenerate tie is rejected, not stored.
+    #[test]
+    fn ties_join_distinct_existing_nodes_and_are_validated() {
+        let mut g = two_segment_geometry();
+        let before = g.clone();
+        assert_eq!(g.add_tie(NodeId(0), NodeId(2)), Ok(0));
+        assert_eq!(g.add_tie(NodeId(2), NodeId(1)), Ok(1));
+        assert_eq!(g.ties(), &[[NodeId(0), NodeId(2)], [NodeId(2), NodeId(1)]]);
+        assert_eq!(g.nodes(), before.nodes());
+        assert_eq!(g.segment_defs(), before.segment_defs());
+        assert_eq!(g.segment(1), before.segment(1));
+
+        let stored = g.clone();
+        assert_eq!(
+            g.add_tie(NodeId(0), NodeId(7)),
+            Err(GeometryError::DanglingTie {
+                tie: 2,
+                node: 7,
+                node_count: 3
+            })
+        );
+        assert_eq!(
+            g.add_tie(NodeId(9), NodeId(0)),
+            Err(GeometryError::DanglingTie {
+                tie: 2,
+                node: 9,
+                node_count: 3
+            })
+        );
+        assert_eq!(
+            g.add_tie(NodeId(1), NodeId(1)),
+            Err(GeometryError::DegenerateTie { tie: 2, node: 1 })
+        );
+        assert_eq!(g, stored, "a rejected tie must not be stored");
+    }
+
+    /// Every node carries the smallest index of its tie class. Ties chain:
+    /// a class reached from a smaller node later moves under that node's
+    /// label, and a tie repeated — in either order — changes nothing. A
+    /// segment does not make one electrical node: it has impedance.
+    #[test]
+    fn electrical_nodes_label_each_tie_class_by_its_first_node() {
+        let mut g = two_segment_geometry();
+        assert_eq!(
+            g.electrical_nodes(),
+            vec![0, 1, 2],
+            "a shared node is not a tie"
+        );
+
+        g.add_tie(NodeId(2), NodeId(1)).unwrap();
+        assert_eq!(g.electrical_nodes(), vec![0, 1, 1]);
+
+        g.add_node(Node::new(1.0, 2.0, 3.0)).unwrap();
+        g.add_tie(NodeId(2), NodeId(0)).unwrap();
+        assert_eq!(g.electrical_nodes(), vec![0, 0, 0, 3]);
+
+        g.add_tie(NodeId(1), NodeId(2)).unwrap();
+        assert_eq!(g.electrical_nodes(), vec![0, 0, 0, 3]);
+    }
+
+    /// `ties` is a list of node-index pairs, left out of the document when
+    /// there are none, and read back validated: a document written before
+    /// ties existed reads unchanged, and an invalid tie is a parse error.
+    #[test]
+    fn ties_round_trip_through_json_and_are_omitted_when_empty() {
+        let json = serde_json::to_string(&two_segment_geometry()).unwrap();
+        assert!(!json.contains("ties"), "{json}");
+
+        let with_ties = Geometry::from_parts_with_ties(
+            two_segment_geometry().nodes().to_vec(),
+            two_segment_geometry().segment_defs().to_vec(),
+            vec![[NodeId(0), NodeId(2)]],
+        )
+        .unwrap();
+        let json = serde_json::to_string(&with_ties).unwrap();
+        assert!(json.contains(r#""ties":[[0,2]]"#), "{json}");
+        let back: Geometry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, with_ties);
+        assert_eq!(back.electrical_nodes(), vec![0, 1, 0]);
+
+        for (ties, complaint) in [
+            ("[[0, 0]]", "tie 0 joins node 0 to itself"),
+            ("[[0, 7]]", "tie 0 refers to node 7"),
+        ] {
+            let json = format!(
+                r#"{{
+                    "nodes": [{{"x": 0, "y": 0, "z": 0}}, {{"x": 1, "y": 0, "z": 0}}],
+                    "segments": [{{"a": 0, "b": 1, "width": 0.2, "height": 0.1, "sigma": 5.8e7}}],
+                    "ties": {ties}
+                }}"#
+            );
+            let err = serde_json::from_str::<Geometry>(&json).unwrap_err();
+            assert!(err.to_string().contains(complaint), "{ties}: {err}");
+        }
     }
 
     #[test]

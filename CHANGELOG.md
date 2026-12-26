@@ -37,11 +37,37 @@ enforces this over every published document.
   `Problem::resolved_filament_count` count bars and filaments without
   building the planes, and the browser build checks its cap that way.
 
+- `fasterhenry::Geometry` carries **ties**: pairs of distinct nodes that
+  are one electrical node, as an ideal connection between them would make
+  them. `Geometry::add_tie`, `Geometry::ties` and
+  `Geometry::electrical_nodes` (`Geometry::from_parts_with_ties` builds
+  one from parts), and the loop basis routes current through them, so
+  conductors that meet only through a tie are connected (issue #541). A
+  JSON problem states them as `geometry.ties`, a list of node-index pairs;
+  the key is left out when there are none, so existing documents and decks
+  read unchanged. [The input guide](https://github.com/2AMLogic/fasterhenry/blob/main/docs/input-format.md#ties)
+  documents the key.
+
 ### Changed
 
 - **Rust API break** for `fasterhenry_cli::Problem` struct literals. Add
   `planes: vec![]` and `plane_connections: vec![]` for a problem without
   plane declarations. Existing JSON documents and decks need no changes.
+
+- Deck reader: `.equiv` on two **defined** nodes joins them electrically
+  without moving either (issue #541). A segment or port endpoint keeps
+  the position of the node it names, whatever the order of the names and
+  whether the directive stands before or after the segments; the join
+  reaches the solve as a tie. Previously every later name was relocated
+  onto the first defined one, which moved a conductor's end point onto
+  the other node: two parallel 1 m copper bars shorted by `.equiv N2 N4`
+  read 862.3 nH, where the ideal tie gives 1239.3 nH. A point in a plane
+  footprint can connect a lead to a cell through `.equiv` alone. A joined
+  set holding an explicit in-plane name still lands there as a whole.
+  Pseudonyms keep their previous behavior. A segment whose two ends are
+  joined is now a conductor shorted at both ends instead of a
+  zero-length error on its `E` line. `counts.nodes` in a result counts
+  every declared node that a reference keeps.
 
 ## [0.2.1] - 2026-12-24
 

@@ -268,6 +268,52 @@ test("the WASM 3-D workbench solves templates in-browser and jumps inductance on
   expect(problems).toEqual([]);
 });
 
+// Two parallel copper bars, 10 mm apart, shorted at their far ends (#541).
+const shortedBars = {
+  inp: `* Shorted bars
+.units m
+.default sigma=5.8e7
+N1 x=-0.005 y=0 z=0
+N2 x=-0.005 y=1 z=0
+N3 x=0.005 y=0 z=0
+N4 x=0.005 y=1 z=0
+E1 N1 N2 w=0.001 h=0.001
+E2 N3 N4 w=0.001 h=0.001
+.equiv N2 N4
+.external N1 N3
+.freq fmin=1 fmax=1 ndec=1
+.end`,
+  json: JSON.stringify({
+    geometry: {
+      nodes: [{ x: -0.005, y: 0, z: 0 }, { x: -0.005, y: 1, z: 0 },
+              { x: 0.005, y: 0, z: 0 }, { x: 0.005, y: 1, z: 0 }],
+      segments: [{ a: 0, b: 1, width: 0.001, height: 0.001, sigma: 5.8e7 },
+                 { a: 2, b: 3, width: 0.001, height: 0.001, sigma: 5.8e7 }],
+      ties: [[1, 3]],
+    },
+    ports: [{ positive: 0, negative: 2 }],
+    discretization: { uniform: { nw: 1, nh: 1 } },
+    frequencies_hz: [1],
+  }),
+};
+
+for (const [format, input] of Object.entries(shortedBars)) {
+  test(`the shipped workbench solves shorted bars from ${format}`, async ({ page }) => {
+    await page.goto("/workbench/");
+    await expect(page.locator("#wb-st-state")).toHaveText(/OK \(dense\)/, { timeout: 15000 });
+    await page.locator("#wb-file-input").setInputFiles({
+      name: `shorted-bars.${format}`, mimeType: "text/plain", buffer: Buffer.from(input),
+    });
+    await expect(page.locator("#wb-st-mesh")).toHaveText("2 fil · 0 loops · 1p", { timeout: 15000 });
+    await page.locator('[data-out="json"]').click();
+    const result = JSON.parse(await page.locator("#wb-code-area").inputValue());
+    expect(result.frequencies_hz).toEqual([1]);
+    const z = result.impedance_ohm[0][0][0];
+    expect(z.re * 1e3).toBeCloseTo(34.4827586, 5);
+    expect(z.im * 1e9 / (2 * Math.PI)).toBeCloseTo(1239.2843, 3);
+  });
+}
+
 test("the gallery is a card grid with one titled card per committed entry, visible near the top", async ({ page, request }, testInfo) => {
   const manifest = await (await request.get("/assets/gallery/gallery.json")).json();
   const entries = Array.isArray(manifest) ? manifest : (manifest.entries ?? manifest.decks ?? Object.values(manifest));

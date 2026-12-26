@@ -521,6 +521,187 @@ fn read_inputs_from_text(text: &str) -> Result<fasterhenry_cli::Problem, String>
         .map_err(|error| error.to_string())
 }
 
+#[test]
+fn equiv_alone_connects_a_lead_to_a_plane_cell() {
+    for join in [".equiv Npad Nlead", ".equiv Nlead Npad"] {
+        let problem = read_inputs_from_text(&format!(
+            "\
+.units mm
+.default sigma=5.8e4
+Gsheet 0 0 0.0175 4 2 0.0175 0.035 nx=2 ny=1
+Npad x=1 y=1 z=0
+Nret x=3 y=1 z=0
+Nlead x=1 y=1 z=1
+Ntop x=1 y=1 z=2
+Evia Ntop Nlead w=0.2 h=0.2
+{join}
+.external Ntop Nret
+.freq fmin=1 fmax=1 ndec=1
+.end
+"
+        ))
+        .unwrap();
+        let geometry = &problem.geometry;
+        let via = geometry.segment(1).unwrap();
+        assert_eq!(via.b, fasterhenry::Node::new(0.001, 0.001, 0.001));
+        let z = run(&problem, None).unwrap().impedance_ohm[0][(0, 0)];
+        // There is one path: the via and the sheet's single bar in series.
+        let expected_r: f64 = geometry
+            .segments()
+            .map(|s| s.length() / (s.sigma * s.width * s.height))
+            .sum();
+        assert!((z.re - expected_r).abs() < 1e-9 * expected_r, "{join}: {z}");
+    }
+}
+
+/// Two parallel 1 × 1 × 1000 mm copper bars 10 mm apart, along y. With
+/// `equiv` empty they carry one port each; otherwise `equiv` joins two of
+/// their nodes and a single port spans both bars across x.
+fn two_bars_deck(equiv: &str, equiv_first: bool) -> String {
+    let bars = "\
+E1 N1 N2 w=0.001 h=0.001 nhinc=1 nwinc=1
+E2 N3 N4 w=0.001 h=0.001 nhinc=1 nwinc=1
+";
+    let ports = if equiv.is_empty() {
+        ".external N1 N2\n.external N3 N4\n"
+    } else {
+        ".external N1 N3\n"
+    };
+    let (before, after) = if equiv_first {
+        (format!("{equiv}\n"), String::new())
+    } else {
+        (String::new(), format!("{equiv}\n"))
+    };
+    format!(
+        "\
+.units m
+.default sigma=5.8e7
+N1 x=-0.005 y=0 z=0
+N2 x=-0.005 y=1 z=0
+N3 x=0.005 y=0 z=0
+N4 x=0.005 y=1 z=0
+{before}{bars}{after}{ports}.freq fmin=1 fmax=1 ndec=1
+.end
+"
+    )
+}
+
+/// One row of the `--currents` CSV, as numbers.
+fn currents_rows(csv: &[u8]) -> Vec<[f64; 12]> {
+    String::from_utf8(csv.to_vec())
+        .unwrap()
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let mut fields = line.split(',').map(|field| field.parse::<f64>().unwrap());
+            std::array::from_fn(|_| fields.next().unwrap())
+        })
+        .collect()
+}
+
+/// Issue #541: `.equiv` on two defined nodes joins them electrically and
+/// leaves both where they were declared. The report's deck — the two bars
+/// shorted by `.equiv N2 N4` — solves as the loop through both bars: the
+/// same impedance, to rounding, as the untouched bars with independent
+/// ports driven differentially (`Z11 + Z22 − Z12 − Z21`), which is what an
+/// ideal tie gives. Each bar carries the full port current between its own
+/// end points. Reversing the names, moving the directive, `--fasthenry-compat`
+/// and the JSON document all read the same.
+#[test]
+fn equiv_shorted_bars_solve_as_the_differential_reference() {
+    let two_port = read_inputs_from_text(&two_bars_deck("", false)).unwrap();
+    assert_eq!(two_port.ports.len(), 2);
+    let matrix = &run(&two_port, None).unwrap().impedance_ohm[0];
+    let reference = matrix[(0, 0)] + matrix[(1, 1)] - matrix[(0, 1)] - matrix[(1, 0)];
+    let reference_l = reference.im / std::f64::consts::TAU;
+    // The report's numbers, at 1 Hz.
+    assert!(
+        (reference.re * 1e3 - 34.4827586).abs() < 1e-4,
+        "{}",
+        reference.re
+    );
+    assert!(
+        (reference_l * 1e9 - 1239.2843).abs() < 0.1,
+        "{reference_l:e}"
+    );
+
+    let shorted = |equiv: &str, equiv_first: bool, compat: bool| {
+        fasterhenry_cli::inp::parse_with_options(
+            &two_bars_deck(equiv, equiv_first),
+            ParseOptions {
+                fasthenry_compat: compat,
+            },
+        )
+        .map(fasterhenry_cli::Problem::from)
+        .unwrap()
+    };
+    let native = shorted(".equiv N2 N4", false, false);
+    assert_eq!(native.geometry.ties().len(), 1);
+    assert_eq!(
+        native.geometry.nodes().len(),
+        4,
+        "no end of either bar moved"
+    );
+    assert_eq!(native.geometry.segments().count(), 2);
+
+    // The join survives the JSON document.
+    let document = serde_json::to_string(&native).unwrap();
+    assert!(document.contains(r#""ties":[[1,3]]"#), "{document}");
+    let from_json: fasterhenry_cli::Problem = serde_json::from_str(&document).unwrap();
+    assert_eq!(from_json, native);
+
+    let variants = [
+        native,
+        from_json,
+        shorted(".equiv N4 N2", false, false),
+        shorted(".equiv N2 N4", true, false),
+        shorted(".equiv N2 N4", false, true),
+        shorted(".equiv N4 N2", true, true),
+    ];
+    for (index, problem) in variants.iter().enumerate() {
+        for choice in [SolverChoice::Auto, SolverChoice::Iterative] {
+            let mut csv = Vec::new();
+            let (sweep, _, _) = run_with_currents(problem, None, choice, &mut csv).unwrap();
+            let z = sweep.impedance_ohm[0][(0, 0)];
+            let relative = (z - reference).norm() / reference.norm();
+            assert!(relative < 1e-9, "variant {index}, {choice:?}: {relative:e}");
+            assert!(
+                (z.re * 1e3 - 34.4827586).abs() < 1e-4,
+                "variant {index}: {}",
+                z.re
+            );
+            assert!(
+                (z.im / std::f64::consts::TAU * 1e9 - 1239.2843).abs() < 0.1,
+                "variant {index}"
+            );
+
+            // 1 A into N1: down the first bar, through the tie, back up the
+            // second — one conductor, each filament the whole port current.
+            let rows = currents_rows(&csv);
+            assert_eq!(rows.len(), 2, "variant {index}, {choice:?}: {rows:?}");
+            let [first, second] = [rows[0], rows[1]];
+            let near = |actual: f64, expected: f64| (actual - expected).abs() < 1e-9;
+            for (row, x, sign) in [(first, -0.005, 1.0), (second, 0.005, -1.0)] {
+                assert!(
+                    near(row[3], 0.0),
+                    "variant {index}: one conductor, got {}",
+                    row[3]
+                );
+                assert!(
+                    near(row[4], x) && near(row[5], 0.5) && near(row[6], 0.0),
+                    "variant {index}, {choice:?}: centroid {:?}",
+                    &row[4..7]
+                );
+                assert!(
+                    near(row[7], sign) && row[8].abs() < 1e-6 && near(row[9], 1.0),
+                    "variant {index}, {choice:?}: current {:?}",
+                    &row[7..10]
+                );
+            }
+        }
+    }
+}
+
 /// Two 10 mm traces 200 mm apart in y — twenty times their own extent — one
 /// port each, tagged `left` and `right`. `couples` is spliced in as a deck
 /// line, so `""` is the deck that declares nothing.

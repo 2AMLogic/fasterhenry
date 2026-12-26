@@ -10,7 +10,9 @@
 //!
 //! # Pipeline
 //!
-//! A [`Geometry`] of nodes and segments is cut into [`Filament`]s
+//! A [`Geometry`] of nodes and segments — plus the
+//! [ties](geometry::Geometry::add_tie) that make distinct nodes one
+//! electrical node — is cut into [`Filament`]s
 //! ([`discretize`], or [`discretize_graded`] for a skin-depth-aware grid
 //! graded toward the conductor surfaces); their resistances and partial
 //! inductances
