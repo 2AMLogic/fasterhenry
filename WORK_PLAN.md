@@ -16,7 +16,7 @@ it is waiting on, see the "Blocked and waiting" table in
 direction behind this queue, and it is where operator-owned items are explained.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-25T15:15:53Z (snapshot; compare against live labels)_
+_Generated: 2026-12-26T20:11:22Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -58,7 +58,6 @@ Issues currently being built (`loom:building`).
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#432**: refactor: find an equipotential's node by scanning its own live cells *(held)*
-- **#535**: Profile where the pFFT + GMRES solve spends its time (one thread)
 
 ## Approved (Awaiting Merge)
 
@@ -70,7 +69,7 @@ _None._
 
 Issues carrying `loom:curated`.
 
-- **#527**: Measure where the pFFT + GMRES solve spends its time at 10 000 to 30 000 filaments *(curated)* *(held)*
+_None._
 
 ## Proposed (Architect / Hermit)
 
@@ -90,9 +89,9 @@ _None._
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 5 |
-| PRs awaiting review | 2 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 1 |
+| Curated | 0 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->
