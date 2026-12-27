@@ -74,7 +74,6 @@
     customDeck: "",
     activeDeck: "",
     lastPayload: null,
-    lastWallMs: 0,
     planeGhost: { solid: null, slotted: null },
     nanoGhost: { bulk: null, sized: null },
     greenhouseH: null,
@@ -660,7 +659,7 @@
     }
 
     try {
-      const { response, wallMs } = await callWorker({ type: "solve", request: req });
+      const { response } = await callWorker({ type: "solve", request: req });
       if (token !== activeSolveToken) return;
       if (response.status === "error") {
         errEl.hidden = false;
@@ -670,7 +669,6 @@
       }
       errEl.hidden = true;
       state.lastPayload = response;
-      state.lastWallMs = wallMs;
 
       if (response.conductivity_report && response.conductivity_report.segments.length > 0) {
         state.effectiveSigma = response.conductivity_report.segments[0].effective_sigma_s_per_m;

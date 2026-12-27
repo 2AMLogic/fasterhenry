@@ -2,8 +2,8 @@
  * completely in memory with a minimal, dependency-free WASI preview1 host shim.
  *
  * Protocol:
- *   main -> worker: { id, type: "init", wasmUrl } | { id, type: "solve", request }
- *   worker -> main: { id, type: "ready" } | { id, type: "result", response, wallMs } | { id, type: "error", error }
+ *   main -> worker: { id, type: "solve", request, wasmUrl? }
+ *   worker -> main: { id, type: "result", response } | { id, type: "error", error }
  */
 "use strict";
 
@@ -176,7 +176,6 @@ async function runSolve(wasmUrl, requestObj) {
     }
   });
 
-  const t0 = performance.now();
   const instance = await WebAssembly.instantiate(mod, {
     wasi_snapshot_preview1: wasi
   });
@@ -189,13 +188,12 @@ async function runSolve(wasmUrl, requestObj) {
       throw new Error(stderrText || err.message || String(err));
     }
   }
-  const wallMs = performance.now() - t0;
   const stdoutText = decoder.decode(concatChunks(stdoutChunks));
   if (!stdoutText) {
     const stderrText = decoder.decode(concatChunks(stderrChunks)).trim();
     throw new Error(stderrText || "WASM solver produced empty output");
   }
-  return { response: JSON.parse(stdoutText), wallMs };
+  return JSON.parse(stdoutText);
 }
 
 let defaultWasmUrl = "/assets/wasm/fasterhenry_wasm.wasm";
@@ -205,14 +203,9 @@ self.onmessage = async (ev) => {
   const id = msg.id;
   try {
     if (msg.wasmUrl) defaultWasmUrl = msg.wasmUrl;
-    if (msg.type === "init") {
-      await ensureModule(defaultWasmUrl);
-      self.postMessage({ id, type: "ready" });
-      return;
-    }
     if (msg.type === "solve") {
-      const { response, wallMs } = await runSolve(defaultWasmUrl, msg.request);
-      self.postMessage({ id, type: "result", response, wallMs });
+      const response = await runSolve(defaultWasmUrl, msg.request);
+      self.postMessage({ id, type: "result", response });
       return;
     }
   } catch (err) {
