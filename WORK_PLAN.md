@@ -16,7 +16,7 @@ it is waiting on, see the "Blocked and waiting" table in
 direction behind this queue, and it is where operator-owned items are explained.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-26T20:11:22Z (snapshot; compare against live labels)_
+_Generated: 2026-12-27T21:22:48Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -73,7 +73,8 @@ _None._
 
 ## Proposed (Architect / Hermit)
 
-_None._
+- **#549**: Remove the unused init message and wallMs timing plumbing from the workbench worker *(hermit)*
+- **#551**: Share the AC testbench code in both ngspice validation gates *(hermit)*
 
 ## Epics
 
@@ -92,6 +93,6 @@ _None._
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 0 |
-| Architect / Hermit proposals | 0 |
+| Architect / Hermit proposals | 2 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->
