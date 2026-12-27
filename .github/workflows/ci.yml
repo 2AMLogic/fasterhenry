@@ -400,6 +400,8 @@ jobs:
       - name: SPICE export (ngspice vs JSON, 1- and 2-port)
         run: |
           set -euo pipefail
+          # Pin validation must also run when Python assertions are disabled.
+          /tmp/pypeec-venv/bin/python -O -m unittest discover -s tools -p test_spice_testbench.py
           sudo apt-get install -y ngspice
           for deck in spiral twobar; do
             cargo run -q -p fasterhenry-cli -- run "fasterhenry-cli/tests/data/$deck.inp" \

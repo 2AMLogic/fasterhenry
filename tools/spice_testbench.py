@@ -12,10 +12,13 @@ from pathlib import Path
 
 
 def subckt(cir):
-    header = re.search(r"^\.subckt\s+(\S+)\s+(.*)$", cir, re.M)
+    header = re.search(r"^\.subckt[ \t]+(\S+)[ \t]+(.*)$", cir, re.M)
+    if header is None:
+        raise ValueError("missing .subckt header with numbered pins")
     name, nodes = header.group(1), header.group(2).split()
     n = len(nodes) // 2
-    assert nodes == [x for i in range(n) for x in (f"p{i + 1}", f"n{i + 1}")]
+    if not n or nodes != [x for i in range(n) for x in (f"p{i + 1}", f"n{i + 1}")]:
+        raise ValueError(f"{name}: invalid .subckt pins (expected p1 n1 p2 n2 ...)")
     return name, nodes, n
 
 
