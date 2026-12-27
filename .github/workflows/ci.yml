@@ -515,6 +515,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Repo Skills branch pruning and release bump
+        run: |
+          ./tools/test_prune_reviewed_branch.sh
+          python3 -m unittest tools/test_release_version.py
       # Nothing here uploads anything: every publish command carries --dry-run,
       # and the job has no registry token. The real publish is an operator step.
       - name: Package contents (allowlist, both crates)

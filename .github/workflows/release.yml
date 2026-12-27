@@ -10,8 +10,8 @@ name: Release
 # `release`. A crate must already exist to configure this, so 0.1.0 was
 # published by hand.
 #
-# Release flow: bump `[workspace.package].version` and the `fasterhenry`
-# entry in `[workspace.dependencies]` together, cut the CHANGELOG section,
+# Release flow: run `python3 tools/release_version.py X.Y.Z` to update the
+# workspace, internal path requirements and lockfile. Cut the CHANGELOG section,
 # merge, then tag the merge commit `vX.Y.Z` and push the tag.
 #
 # This workflow publishes *source* crates and nothing else: whoever runs
