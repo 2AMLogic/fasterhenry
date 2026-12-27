@@ -12,10 +12,11 @@ parts.  Driving j = 1 alone cannot see the H_i_j (j > 1) sources.  Prints
 """
 import json
 import re
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+from spice_testbench import ac_deck, ngspice, port_voltages, subckt
 
 RTOL = 1e-6
 
@@ -30,34 +31,21 @@ def main() -> int:
             print(f"::error::{cir_path}: no line matching {pat!r}")
             return 1
 
-    header = re.search(r"^\.subckt\s+(\S+)\s+(.*)$", cir, re.M)
-    name, nodes = header.group(1), header.group(2).split()
-    ports = [n for n in nodes if n.startswith("p")]
-    assert nodes == [x for i in range(len(ports)) for x in (f"p{i + 1}", f"n{i + 1}")]
+    name, _, n = subckt(cir)
 
     z = json.loads(json_path.read_text())["impedance_ohm"][0]
-    n = len(ports)
     for j in range(n):  # drive port j (column j of Z); the others stay open
-        deck = [f"* stamp check {name}, drive p{j + 1}", cir, f"X1 {' '.join(nodes)} {name}"]
-        deck.append(f"I1 0 p{j + 1} DC 0 AC 1")  # 1 A flowing into p<j>
-        deck += [f"Vg{i + 1} n{i + 1} 0 0" for i in range(n)]  # n<i> to ground
-        deck += [".control", f"ac lin 1 {freq!r} {freq!r}"]
-        deck += [f"print v(p{i + 1})" for i in range(n)]
-        deck += ["quit", ".endc", ".end"]
+        deck = ac_deck(cir, "stamp check", j, [freq])
         with tempfile.TemporaryDirectory() as tmp:
-            tb = Path(tmp) / "tb.cir"
-            tb.write_text("\n".join(deck) + "\n")
-            out = subprocess.run(["ngspice", "-b", str(tb)], capture_output=True, text=True)
-        log = out.stdout + out.stderr
+            log = ngspice(deck, tmp)
         for i in range(n):
-            m = re.search(rf"v\(p{i + 1}\)\s*=\s*([-+0-9.eE]+),\s*([-+0-9.eE]+)", log, re.I)
-            if not m:
+            got = port_voltages(log, i)
+            if not got:
                 print(log)
                 print(f"::error::ngspice printed no v(p{i + 1})")
                 return 1
-            got = complex(float(m.group(1)), float(m.group(2)))
             want = complex(z[i][j]["re"], z[i][j]["im"])
-            for part, g, w in (("re", got.real, want.real), ("im", got.imag, want.imag)):
+            for part, g, w in (("re", got[0].real, want.real), ("im", got[0].imag, want.imag)):
                 if abs(g - w) > RTOL * abs(w):
                     print(f"::error::{name}: V(p{i + 1}) {part} {g!r} != Z_{i + 1}{j + 1} {w!r}")
                     return 1
