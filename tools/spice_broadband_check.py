@@ -24,34 +24,18 @@ Each mode prints its marker only after everything has matched.
 import json
 import math
 import re
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+from spice_testbench import ac_deck, ngspice, port_voltages, subckt
+
 TRAN_RTOL = 1e-6
-
-
-def subckt(cir):
-    header = re.search(r"^\.subckt\s+(\S+)\s+(.*)$", cir, re.M)
-    name, nodes = header.group(1), header.group(2).split()
-    n = len(nodes) // 2
-    assert nodes == [x for i in range(n) for x in (f"p{i + 1}", f"n{i + 1}")]
-    return name, nodes, n
-
-
-def ngspice(deck, tmp):
-    tb = Path(tmp) / "tb.cir"
-    tb.write_text("\n".join(deck) + "\n")
-    out = subprocess.run(
-        ["ngspice", "-b", str(tb)], capture_output=True, text=True, cwd=tmp
-    )
-    return out.stdout + out.stderr
 
 
 def ac(json_path, cir_path, tol, flags):
     cir = Path(cir_path).read_text()
-    name, nodes, n = subckt(cir)
+    name, _, n = subckt(cir)
     if "--expect-dropped" in flags:
         m = re.search(r"kept (\d+) of (\d+) modes", cir)
         if not m or int(m.group(1)) >= int(m.group(2)):
@@ -64,25 +48,18 @@ def ac(json_path, cir_path, tol, flags):
 
     worst = 0.0
     for j in range(n):
-        deck = [f"* broadband check {name}, drive p{j + 1}", cir, f"X1 {' '.join(nodes)} {name}"]
-        deck.append(f"I1 0 p{j + 1} DC 0 AC 1")
-        deck += [f"Vg{i + 1} n{i + 1} 0 0" for i in range(n)]
-        deck += [".control", "set numdgt=15"]
-        for f in freqs:
-            deck.append(f"ac lin 1 {f!r} {f!r}")
-            deck += [f"print v(p{i + 1})" for i in range(n)]
-        deck += ["quit", ".endc", ".end"]
+        deck = ac_deck(cir, "broadband check", j, freqs, ["set numdgt=15"])
         with tempfile.TemporaryDirectory() as tmp:
-            log = ngspice(deck, tmp)
+            log = ngspice(deck, tmp, cwd=tmp)
         for i in range(n):
-            got = re.findall(rf"v\(p{i + 1}\)\s*=\s*([-+0-9.eE]+),\s*([-+0-9.eE]+)", log, re.I)
+            got = port_voltages(log, i)
             if len(got) != len(freqs):
                 print(log)
                 print(f"::error::ngspice printed {len(got)} of {len(freqs)} values of v(p{i + 1})")
                 return 1
-            for k, (re_, im) in enumerate(got):
+            for k, v in enumerate(got):
                 scale = math.sqrt(abs(z[k][i][i]) * abs(z[k][j][j]))
-                error = abs(complex(float(re_), float(im)) - z[k][i][j]) / scale
+                error = abs(v - z[k][i][j]) / scale
                 # A NaN must not pass.
                 worst = math.inf if math.isnan(error) else max(worst, error)
     if "--expect-fail" in flags:
@@ -138,7 +115,7 @@ def tran(cir_path):
         deck += [f"tran {step!r} {stop!r} 0 {step!r}", "wrdata wave.txt v(p1)"]
         deck += ["quit", ".endc", ".end"]
         with tempfile.TemporaryDirectory() as tmp:
-            log = ngspice(deck, tmp)
+            log = ngspice(deck, tmp, cwd=tmp)
             wave = Path(tmp) / "wave.txt"
             if not wave.exists():
                 print(log)
