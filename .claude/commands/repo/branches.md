@@ -422,18 +422,31 @@ original `<branch-sha>`, and the `<delete-flag>` for its tag (`-d` for
 `no unique commits`, `-D` for a `landed` tag).
 
 ```bash
-if ! current_tip=$(git show-ref --verify --hash "refs/heads/$branch") ||
-   [ "$current_tip" != "<branch-sha>" ]; then
-  echo "KEEP $branch: unverifiable: branch tip changed or could not be read" >&2
+export REPO_PRUNE_REF="refs/heads/$branch" REPO_PRUNE_TIP="<branch-sha>"
+# At "prepared" Git holds the ref lock until the deletion commits or aborts.
+guard='check_tip() {
+  [ "${1}" = prepared ] || return 0
+  read -r old new ref && [ "$ref" = "$REPO_PRUNE_REF" ] && ! read -r extra &&
+    current=$(git show-ref --verify --hash "$ref") && [ "$current" = "$REPO_PRUNE_TIP" ]
+}; check_tip'
+name=repo-prune-reviewed-tip
+hook=(-c "hook.$name.event=reference-transaction" -c "hook.$name.command=$guard")
+if git config --get-regexp "^hook\.$name\." >/dev/null ||
+   ! hooks=$(git "${hook[@]}" hook list reference-transaction 2>/dev/null) ||
+   ! grep -Fxq -- "$name" <<< "$hooks"; then
+  echo "KEEP $branch: unverifiable: Git cannot install the per-command tip check" >&2
   exit 1
 fi
-git branch <delete-flag> -- "$branch"
+if ! git "${hook[@]}" branch <delete-flag> -- "$branch"; then
+  echo "KEEP $branch: unverifiable: branch deletion refused" >&2
+  exit 1
+fi
 ```
 
-A changed or missing ref invalidates the verdict: report KEEP, and rerun the
-loss check from the resolver before any later attempt. The final read and
-`git branch` are separate Git operations. If another writer is active on
-the ref during deletion, KEEP it until that writer is finished.
+The command-scoped reference-transaction hook checks the reviewed SHA while
+Git holds the lock. `git branch` applies its usual worktree and merge checks
+and runs existing hooks. If the tip moved, rerun the loss check before retrying.
+On Git without configurable hooks, report KEEP.
 
 > **`git branch -d` is not the classifier — and `-D` is not the fix.**
 > On a squash-merging repo `-d` refuses *every* landed branch, because squashing
