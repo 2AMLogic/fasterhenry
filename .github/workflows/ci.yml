@@ -228,6 +228,8 @@ jobs:
       # build, in the same job as the assert-gate-ran.sh call sites it guards.
       - name: gate-assertion self-test
         run: ./tools/test_assert_gate_ran.sh
+      - name: PyPEEC venv installer self-test
+        run: ./tools/test_pypeec_venv.sh
       - uses: dtolnay/rust-toolchain@stable
       # PR branches restore main's cache but never save their own -- every PR
       # can already restore what main saved, so a PR-branch save buys nothing

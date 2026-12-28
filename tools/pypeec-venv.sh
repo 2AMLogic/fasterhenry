@@ -2,12 +2,15 @@
 # Prepare the PyPEEC validation venv: keep a cache-restored tree that passes
 # validation, else install clean.
 #
-#   PYPEEC_VERSION=5.8.0 [CACHE_HIT=true] ./tools/pypeec-venv.sh [<venv-dir>]
+#   PYPEEC_VERSION=5.8.0 [CACHE_HIT=true] ./tools/pypeec-venv.sh
 #
-# <venv-dir> defaults to /tmp/pypeec-venv, the path the workflow's cache steps
-# and every gate's `/tmp/pypeec-venv/bin/python` call use. PYPEEC_VERSION is
-# required: it is the workflow's one pin, and the stamp check, the install and
-# the post-install check below all read it, so they cannot drift apart.
+# The venv is always /tmp/pypeec-venv, the path the workflow's cache steps and
+# every gate's `/tmp/pypeec-venv/bin/python` call use. It is deliberately not
+# configurable: a tree that fails validation is deleted recursively, so no
+# caller gets to name the target.
+#
+# PYPEEC_VERSION is required: it is the workflow's one pin, and the stamp check, the install and the post-install check below
+# all read it, so they cannot drift apart.
 # CACHE_HIT is what actions/cache/restore reported for the exact key; it only
 # decides whether a failed restore is reported as a warning.
 #
@@ -26,28 +29,28 @@
 set -euo pipefail
 
 usage() {
-    sed -n '2,24p' "${BASH_SOURCE[0]}"
+    sed -n '2,27p' "${BASH_SOURCE[0]}"
 }
 
-case "${1-}" in
-    -h | --help)
+case "$#:${1-}" in
+    0:) ;;
+    1:-h | 1:--help)
         usage
         exit 0
         ;;
+    *)
+        echo "error: unexpected arguments: $*" >&2
+        usage >&2
+        exit 2
+        ;;
 esac
-
-if [ "$#" -gt 1 ]; then
-    echo "error: expected at most 1 argument (<venv-dir>), got $#" >&2
-    usage >&2
-    exit 2
-fi
 
 if [ -z "${PYPEEC_VERSION:-}" ]; then
     echo "error: PYPEEC_VERSION must be set (the workflow's one pin for the validation venv)" >&2
     exit 2
 fi
 
-venv="${1:-/tmp/pypeec-venv}"
+venv=/tmp/pypeec-venv
 stamp="$venv/.ci-install-complete"
 venv_ok() {
     [ -x "$venv/bin/python" ] || return 1
