@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # One pin for the validation venv, shared by the `rust` and `validation`
+  # jobs: the cache keys, the install (tools/pypeec-venv.sh) and its
+  # post-install check all read it, so they cannot drift apart.
+  PYPEEC_VERSION: "5.8.0"
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -144,10 +150,6 @@ jobs:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    env:
-      # One pin for the validation venv: the cache key, the install and the
-      # post-install check below all read it, so they cannot drift apart.
-      PYPEEC_VERSION: "5.8.0"
     strategy:
       fail-fast: false
       matrix:
@@ -193,28 +195,7 @@ jobs:
         if: matrix.os == 'ubuntu-24.04-arm'
         env:
           CACHE_HIT: ${{ steps.pypeec-venv-cache.outputs.cache-hit }}
-        run: |
-          set -euo pipefail
-          venv=/tmp/pypeec-venv
-          stamp="$venv/.ci-install-complete"
-          venv_ok() {
-            [ -x "$venv/bin/python" ] || return 1
-            [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$PYPEEC_VERSION" ] || return 1
-            "$venv/bin/python" -c 'import sys, importlib.metadata as md; import pypeec; sys.exit(0 if md.version("pypeec") == sys.argv[1] else 1)' "$PYPEEC_VERSION"
-          }
-          if venv_ok; then
-            echo "pypeec venv: restored from cache in ${SECONDS}s (pypeec $PYPEEC_VERSION)"
-            exit 0
-          fi
-          if [ "$CACHE_HIT" = 'true' ]; then
-            echo "::warning::cached pypeec venv failed validation -- installing clean. The bad entry stays until its key expires; bump the salt in 'pypeec venv cache key' to evict it now."
-          fi
-          rm -rf "$venv"
-          python3 -m venv "$venv"
-          "$venv/bin/pip" install -q "pypeec==$PYPEEC_VERSION"
-          "$venv/bin/python" -c 'import sys, importlib.metadata as md; import pypeec; sys.exit(0 if md.version("pypeec") == sys.argv[1] else 1)' "$PYPEEC_VERSION"
-          printf '%s' "$PYPEEC_VERSION" > "$stamp"
-          echo "pypeec venv: clean install in ${SECONDS}s (pypeec $PYPEEC_VERSION)"
+        run: ./tools/pypeec-venv.sh
       - name: save the PyPEEC venv
         if: matrix.os == 'ubuntu-24.04-arm' && github.ref == 'refs/heads/main' && steps.pypeec-venv-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -240,10 +221,6 @@ jobs:
     name: Validation & performance (ubuntu-latest)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      # One pin for the validation venv: the cache key, the install and the
-      # post-install check below all read it, so they cannot drift apart.
-      PYPEEC_VERSION: "5.8.0"
     steps:
       - uses: actions/checkout@v4
       # The gate assertion's own fail-closed path is exercised only by its
@@ -303,39 +280,12 @@ jobs:
         with:
           path: /tmp/pypeec-venv
           key: ${{ steps.pypeec-venv-key.outputs.key }}
-      # A restored venv is used only if it passes the same check a fresh one
-      # has to pass; anything else is thrown away and installed clean, so a
-      # bad cache entry costs a slow run, never a broken gate. It has to be
-      # checked: actions/cache writes its entry in a post step that runs even
-      # when the job failed, so a half-installed venv can outlive a failed
-      # install and be restored here on a later run.
+      # The same installer the `rust` job's ARM leg runs; a restored venv is
+      # used only if it validates (tools/pypeec-venv.sh has the why).
       - name: prepare the PyPEEC venv (cache restore, else clean install)
         env:
           CACHE_HIT: ${{ steps.pypeec-venv-cache.outputs.cache-hit }}
-        run: |
-          set -euo pipefail
-          venv=/tmp/pypeec-venv
-          # Written last, after a *complete* install -- a tree without it is
-          # partial by definition, whatever else it happens to contain.
-          stamp="$venv/.ci-install-complete"
-          venv_ok() {
-            [ -x "$venv/bin/python" ] || return 1
-            [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$PYPEEC_VERSION" ] || return 1
-            "$venv/bin/python" -c 'import sys, importlib.metadata as md; import pypeec; sys.exit(0 if md.version("pypeec") == sys.argv[1] else 1)' "$PYPEEC_VERSION"
-          }
-          if venv_ok; then
-            echo "pypeec venv: restored from cache in ${SECONDS}s (pypeec $PYPEEC_VERSION)"
-            exit 0
-          fi
-          if [ "$CACHE_HIT" = 'true' ]; then
-            echo "::warning::cached pypeec venv failed validation -- installing clean. The bad entry stays until its key expires; bump the salt in 'pypeec venv cache key' to evict it now."
-          fi
-          rm -rf "$venv"
-          python3 -m venv "$venv"
-          "$venv/bin/pip" install -q "pypeec==$PYPEEC_VERSION"
-          "$venv/bin/python" -c 'import sys, importlib.metadata as md; import pypeec; sys.exit(0 if md.version("pypeec") == sys.argv[1] else 1)' "$PYPEEC_VERSION"
-          printf '%s' "$PYPEEC_VERSION" > "$stamp"
-          echo "pypeec venv: clean install in ${SECONDS}s (pypeec $PYPEEC_VERSION)"
+        run: ./tools/pypeec-venv.sh
       # actions/cache@v4 has no save-if input, so (unlike rust-cache above)
       # the save is its own explicit step, restricted to main for the same
       # reason: a PR-branch save buys nothing but churn. `cache-hit != 'true'`
