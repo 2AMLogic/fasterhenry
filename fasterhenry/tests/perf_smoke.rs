@@ -100,16 +100,16 @@ fn two_thousand_filaments_solve_within_budget() {
 }
 
 /// The matrix-free path's side of the scaling claim (issue #44): at 4 760
-/// filaments — past the ~3 000-filament wall-clock crossover measured in
-/// `docs/benchmarks.md`, where the dense path already costs 2.3× the time
-/// and 2.5× the memory — GMRES on the precorrected-FFT operator solves the
-/// same problem within a wall-clock budget, in a fraction of the dense
-/// path's working set, and in a handful of iterations.
+/// filaments — where `docs/benchmarks.md` measures the dense path at 8.5× the
+/// time and 3.8× the model memory — GMRES on the precorrected-FFT operator
+/// solves the
+/// same problem within a wall-clock budget, in a fraction of the dense path's
+/// working set, and in a handful of iterations.
 ///
 /// The memory assertion is on the two paths' *model* working sets — what
 /// each needs on this Rayon pool — so the runner's instantaneous load does
 /// not affect the memory comparison. The test requires a factor of two
-/// against the historical 2.5× measurement.
+/// against the 3.8× of the scaling table (589 MB to 153 MB, one worker).
 #[test]
 #[ignore = "release-mode performance smoke; see the module documentation"]
 fn iterative_path_holds_its_scaling_headline() {
@@ -167,7 +167,7 @@ fn iterative_path_holds_its_scaling_headline() {
     assert!(
         2 * iterative_bytes < dense_bytes,
         "the matrix-free path holds {iterative_bytes} B against the dense path's \
-         {dense_bytes} B: short of the 2.5× the scaling table measured here, and \
+         {dense_bytes} B: short of the 3.8× the scaling table measured on one worker, and \
          of the 2× this guards"
     );
     assert!(

@@ -114,18 +114,13 @@ done-when.
   copper, ruthenium and cobalt, in JSON problems only. The models live here
   unless a shared material format ships (#340). First: which readable
   publication carries each value, with its units and reference temperature?
-- **Re-measure the scaling table.** The README wall times predate #58 and
-  #60. First: which machine class is the reference, given the dense column
-  stops at 9 800 filaments for memory?
-- **Per-thread speed of the iterative path.** FastHenry's multipole stays
-  ahead per thread at 20 000 filaments (`benchmarks.md`, "Speed"). The
-  paired profile (`benchmarks.md`, "Where the iterative path spends its
-  time"), on one thread and on all 16, puts most of a one-frequency run in
-  operator set-up at either thread count, led by grid projection. Projection
-  has since been made much cheaper (#559), and the profile has not been
-  re-run. The next step is to re-run it, then take near-field precorrection,
-  the second row before that change. The operator product, which speeds up
-  least with threads, follows.
+- **Per-thread speed of the iterative path.** FastHenry's multipole was
+  ahead per thread at 20 000 filaments (`benchmarks.md`, "Speed"). The scaling
+  table (2026-12-29) shows the iterative path much faster than before, but
+  the stage profile (`benchmarks.md`, "Where the iterative path spends its
+  time") is from 2026-12-26 and predates #559, #566 and #565, so the current
+  largest stage is not known. The next step is to re-run it (#573) before
+  choosing what to optimize.
 
 ## Blocked and waiting
 
