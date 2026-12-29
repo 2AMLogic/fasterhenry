@@ -74,6 +74,15 @@ pub struct GmresOutcome {
     pub converged: bool,
 }
 
+impl GmresParams {
+    /// The restart length [`gmres`] uses for a system of dimension `n`:
+    /// [`restart`](Self::restart) held between `1` and `n`, and `0` for an
+    /// empty system.
+    pub(crate) fn effective_restart(&self, n: usize) -> usize {
+        self.restart.max(1).min(n)
+    }
+}
+
 /// Solves `A·x = b` by restarted, right-preconditioned GMRES; see the
 /// [module documentation](self).
 ///
@@ -114,7 +123,7 @@ where
         };
     }
     let target = params.tolerance * b_norm;
-    let restart = params.restart.clamp(1, n);
+    let restart = params.effective_restart(n);
 
     let mut iterations = 0;
     let mut residual = residual_of(&mut apply, b, x);

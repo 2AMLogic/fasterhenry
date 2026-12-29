@@ -377,12 +377,13 @@ impl IterativeSystem {
     }
 
     /// Estimated working bytes per concurrent AC solve on the current Rayon
-    /// pool. The sweep budgets for the Krylov basis and work vectors, branch
-    /// vectors, and one fresh pFFT workspace. The shared operator is separate.
+    /// pool: the port blocks of the mesh matrix and the Schur complement, the
+    /// Krylov basis, Hessenberg matrix and work vectors at GMRES's effective
+    /// restart length, branch vectors, and one fresh pFFT workspace. The
+    /// shared operator and the results a sweep retains are separate. The
+    /// count saturates at `usize::MAX`.
     pub fn solve_workspace_bytes(&self) -> usize {
-        (self.gmres.restart + 4) * self.counts.internal_meshes * 16
-            + 8 * self.counts.filaments * 8
-            + self.operator.workspace_bytes()
+        solve_bytes(self.counts, &self.gmres, self.operator.workspace_bytes())
     }
 
     /// `Z(ω)` at every one of `frequencies` (hertz), with provenance; the
@@ -444,6 +445,31 @@ impl IterativeSystem {
             gather(&self.mesh, x.len(), &drop)
         })
     }
+}
+
+/// [`IterativeSystem::solve_workspace_bytes`] for a problem of `counts`
+/// whose pFFT workspace takes `workspace` bytes.
+fn solve_bytes(counts: Counts, gmres: &GmresParams, workspace: usize) -> usize {
+    let (internal, ports) = (counts.internal_meshes, counts.ports);
+    let complex = |entries: usize| entries.saturating_mul(std::mem::size_of::<C64>());
+    // `ep`, `ee⁻¹·ep` and `epᵀ` are live together, as are three port-by-port
+    // matrices (in the Schur complement and again in the symmetrization).
+    let port_blocks = complex(
+        internal
+            .saturating_add(ports)
+            .saturating_mul(ports)
+            .saturating_mul(3),
+    );
+    let restart = gmres.effective_restart(internal);
+    // `restart + 1` basis vectors and three work vectors, and the diagonal.
+    let vectors = complex(restart.saturating_add(4).saturating_mul(internal));
+    // Column `j` of the Hessenberg matrix holds `j + 2` entries.
+    let hessenberg = complex(restart.saturating_mul(restart.saturating_add(3)) / 2);
+    // Four complex branch vectors.
+    let branches = complex(counts.filaments.saturating_mul(4));
+    [port_blocks, vectors, hessenberg, branches, workspace]
+        .into_iter()
+        .fold(0, usize::saturating_add)
 }
 
 /// `pp − epᵀ · ee⁻¹ · ep`, with `ee⁻¹ · ep` from
@@ -547,4 +573,42 @@ fn loop_inductance(filaments: &[Filament], row: &[(usize, f64)]) -> Result<f64, 
         }
     }
     Ok(own + 2.0 * mutual)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bytes(internal_meshes: usize, ports: usize, restart: usize) -> usize {
+        let counts = Counts {
+            nodes: 0,
+            segments: 0,
+            filaments: 100,
+            meshes: internal_meshes + ports,
+            internal_meshes,
+            ports,
+        };
+        let params = GmresParams {
+            restart,
+            ..GmresParams::default()
+        };
+        solve_bytes(counts, &params, 1000)
+    }
+
+    #[test]
+    fn solve_estimate_uses_the_effective_restart() {
+        for restart in [32, 1_000_000, usize::MAX] {
+            assert_eq!(bytes(31, 1, restart), bytes(31, 1, 31));
+        }
+        assert_eq!(bytes(31, 1, 0), bytes(31, 1, 1));
+        assert!(bytes(31, 1, 30) < bytes(31, 1, 31));
+        // No internal loops: no Krylov space, only ports, branches and FFT.
+        assert_eq!(bytes(0, 2, usize::MAX), 16 * (3 * 4 + 400) + 1000);
+    }
+
+    #[test]
+    fn solve_estimate_saturates() {
+        assert_eq!(bytes(usize::MAX / 2, 1, usize::MAX), usize::MAX);
+        assert_eq!(bytes(1, usize::MAX / 2, 1), usize::MAX);
+    }
 }

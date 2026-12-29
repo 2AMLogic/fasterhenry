@@ -25,7 +25,8 @@ enforces this over every published document.
   buffers of a caller-owned `pfft::PfftWorkspace`. On the current Rayon pool,
   `PfftOperator::workspace_bytes` sizes a fresh workspace and
   `IterativeSystem::solve_workspace_bytes` estimates the working memory for
-  one concurrent AC solve (issue #565).
+  one concurrent AC solve, including its port matrices; the frequency sweep
+  limits its concurrency by it (issue #565).
 
 - `--touchstone OUT_SNP [--touchstone-z0 OHMS]` writes the sweep as a
   Touchstone (`.sNp`) S-parameter file, with one reference impedance or one
