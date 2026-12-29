@@ -20,6 +20,11 @@ enforces this over every published document.
 
 ### Added
 
+- `PfftOperator::apply_complex_with` applies `L` to a complex vector with one
+  FFT convolution per active direction component, reusing the grid and FFT
+  buffers of a caller-owned `pfft::PfftWorkspace`;
+  `PfftOperator::workspace_bytes` reports their size (issue #565).
+
 - `--touchstone OUT_SNP [--touchstone-z0 OHMS]` writes the sweep as a
   Touchstone (`.sNp`) S-parameter file, with one reference impedance or one
   per port (issue #560).
@@ -53,6 +58,12 @@ enforces this over every published document.
   documents the key.
 
 ### Changed
+
+- The iterative path's AC impedance and current extraction use that paired
+  product instead of two real ones, so each GMRES iteration is cheaper
+  ([measurements](https://github.com/2AMLogic/fasterhenry/blob/main/docs/benchmarks.md#paired-complex-products-565)).
+  Results agree with the previous ones to rounding, not bit for bit (issue
+  #565).
 
 - The iterative path projects filaments onto its grid much faster, so
   operator set-up is shorter. Axis-aligned filaments are integrated one

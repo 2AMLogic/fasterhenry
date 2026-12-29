@@ -422,7 +422,7 @@ fn profile_accounts_for_the_run_and_leaves_z_alone() {
             assert_eq!(a.im.to_bits(), b.im.to_bits());
         }
         // One port column; the initial and final residuals and one product
-        // per iteration, two real operator products each.
+        // per iteration, each paired and so counted as two.
         assert!(run.iterations > 0);
         assert_eq!(run.products, [1, 4, 2 * run.iterations]);
         for (row, (stage, name)) in ROWS.iter().enumerate() {
@@ -443,7 +443,7 @@ fn profile_counts_iterations_through_restarts() {
     for run in profile(8, 1, 2, &params) {
         assert!(run.iterations > 1);
         // One true residual before the first cycle and one after each
-        // single-iteration cycle, each with two real products.
+        // single-iteration cycle, each a paired product counted as two.
         assert_eq!(
             run.products,
             [1, 2 * (run.iterations + 1), 2 * run.iterations]
