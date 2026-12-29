@@ -155,9 +155,10 @@ struct Scratch {
     /// Per local dimension (length, width, height): the (offset, weight)
     /// nodes of the quadrature rule.
     rules: [Vec<(f64, f64)>; 3],
-    /// Per global axis: interpolation weights. The separable path keeps one
-    /// summed line per axis, the general path one stencil per axis.
-    lines: [Vec<f64>; 3],
+    /// Interpolation weights at the current quadrature node.
+    stencils: [Vec<f64>; 3],
+    /// Separable path: covered planes and their summed weights, in order.
+    axis_weights: [Vec<(usize, f64)>; 3],
     /// General path: per `x` plane, the span of `y` rows touched, and the
     /// position of the plane's first row in `rows`.
     planes: Vec<(Span, usize)>,
@@ -279,8 +280,7 @@ fn project(
 /// The projection of a filament whose local axis `d` runs along global axis
 /// `global[d]`: `W_g` is then a product of three one-dimensional sums, which
 /// costs one pass over each rule instead of one over their tensor product.
-/// Every extent covers a contiguous range of planes, so the points are the
-/// product of the three ranges.
+/// The points are the Cartesian product of the covered planes on each axis.
 fn project_separable(
     grid: &Grid,
     bar: &Bar,
@@ -288,40 +288,47 @@ fn project_separable(
     scratch: &mut Scratch,
 ) -> Projection {
     let m = grid.stencil;
-    let mut spans = [Span::EMPTY; 3];
-    let mut stencil = vec![0.0; m];
+    let stencil = &mut scratch.stencils[0];
+    stencil.resize(m, 0.0);
     for (d, &axis) in global.iter().enumerate() {
-        let coordinate = |t: f64| bar.corner[axis] + t * bar.axes[d][axis];
+        let direction = bar.axes[d][axis];
         let nodes = &scratch.rules[d];
-        for &(t, _) in nodes {
-            spans[axis].cover(grid.axis_first(axis, coordinate(t)), m);
-        }
-        let Span { start, .. } = spans[axis];
-        let line = &mut scratch.lines[axis];
+        let line = &mut scratch.axis_weights[axis];
         line.clear();
-        line.resize(spans[axis].len(), 0.0);
-        for &(t, weight) in nodes {
-            let first = grid.axis_stencil(axis, coordinate(t), &mut stencil);
-            for (sum, &l) in line[first - start..].iter_mut().zip(&stencil) {
+        let add_node = |&(t, weight): &(f64, f64)| {
+            let first = grid.axis_stencil(axis, bar.corner[axis] + t * direction, stencil);
+            // Visit stencils in increasing plane order. Append only newly
+            // covered planes, skipping any gap left by coordinate rounding.
+            // The stencil then occupies exactly the last m entries.
+            let next = line.last().map_or(first, |&(plane, _)| plane + 1);
+            line.extend((first.max(next)..first + m).map(|plane| (plane, 0.0)));
+            let start = line.len() - m;
+            for ((_, sum), &l) in line[start..].iter_mut().zip(stencil.iter()) {
                 *sum += weight * l;
             }
+        };
+        if direction > 0.0 {
+            nodes.iter().for_each(add_node);
+        } else {
+            nodes.iter().rev().for_each(add_node);
         }
     }
 
-    let [xs, ys, zs] = &scratch.lines;
+    let lines = scratch.axis_weights.each_ref();
+    let [xs, ys, zs] = lines;
     let mut entries = Vec::with_capacity(xs.len() * ys.len() * zs.len());
-    for (x, &wx) in (spans[0].start..).zip(xs) {
-        for (y, &wy) in (spans[1].start..).zip(ys) {
+    for &(x, wx) in xs {
+        for &(y, wy) in ys {
             let wxy = bar.inverse_area * wx * wy;
-            for (z, &wz) in (spans[2].start..).zip(zs) {
+            for &(z, wz) in zs {
                 entries.push(([x as u32, y as u32, z as u32], wxy * wz));
             }
         }
     }
     Projection {
         entries,
-        lo: spans.map(|s| s.start),
-        hi: spans.map(|s| s.end - 1),
+        lo: lines.map(|line| line[0].0),
+        hi: lines.map(|line| line.last().unwrap().0),
     }
 }
 
@@ -337,16 +344,16 @@ fn project_general(grid: &Grid, bar: &Bar, scratch: &mut Scratch) -> Projection 
     let m = grid.stencil;
     let Scratch {
         rules,
-        lines: [wx, wy, wz],
+        stencils: [wx, wy, wz],
         planes,
         rows,
         values,
         touched,
+        ..
     } = scratch;
     let firsts = |r: Vector3<f64>| [0, 1, 2].map(|axis| grid.axis_first(axis, r[axis]));
 
-    // The `x` planes are bounded by the eight corners' stencils; offsetting
-    // by the first of them keeps `planes` as short as the filament's box.
+    // Offset by the first covered x plane to keep the buffer local to the filament.
     let mut x_span = Span::EMPTY;
     bar.for_each_node(rules, |r, _| x_span.cover(grid.axis_first(0, r.x), m));
     let x0 = x_span.start;
@@ -411,9 +418,9 @@ fn project_general(grid: &Grid, bar: &Bar, scratch: &mut Scratch) -> Projection 
     let mut entries = Vec::with_capacity(count);
     let mut lo = [usize::MAX; 3];
     let mut hi = [0; 3];
-    for (x, &(y_span, row)) in (x0..).zip(planes.iter()) {
+    for (x, &(y_span, row)) in (x0..x_span.end).zip(planes.iter()) {
         let plane_rows = &rows[row..row + y_span.len()];
-        for (y, &(z_span, start)) in (y_span.start..).zip(plane_rows) {
+        for (y, &(z_span, start)) in (y_span.start..y_span.end).zip(plane_rows) {
             if z_span.len() == 0 {
                 continue;
             }
@@ -427,7 +434,7 @@ fn project_general(grid: &Grid, bar: &Bar, scratch: &mut Scratch) -> Projection 
             }
             let points = start..start + z_span.len();
             for (z, (&weight, &covered)) in
-                (z_span.start..).zip(values[points.clone()].iter().zip(&touched[points]))
+                (z_span.start..z_span.end).zip(values[points.clone()].iter().zip(&touched[points]))
             {
                 if covered {
                     entries.push(([x as u32, y as u32, z as u32], weight));
@@ -583,29 +590,60 @@ mod tests {
         Segment::new(Node::from(a), Node::from(b), width, height, 1.0)
     }
 
+    fn assert_projection_matches_direct_sum(
+        g: &Grid,
+        f: &Filament,
+        far_distance: f64,
+        scratch: &mut Scratch,
+    ) {
+        let table = OrderTable::new(QUADRATURE_TOLERANCE, QUADRATURE_MAX_ORDER);
+        let p = project(g, f, far_distance, &table, scratch);
+        let reference = direct_sum(g, f, &scratch.rules);
+        assert_eq!(p.entries.len(), reference.entries.len(), "{f:?} {g:?}");
+        assert!(p.entries.windows(2).all(|w| w[0].0 < w[1].0), "{f:?} {g:?}");
+        assert_eq!((p.lo, p.hi), (reference.lo, reference.hi), "{f:?} {g:?}");
+        for ((point, w), (reference_point, reference_w)) in p.entries.iter().zip(&reference.entries)
+        {
+            assert_eq!(point, reference_point, "{f:?} {g:?}");
+            assert!(
+                (w - reference_w).abs() <= 1e-14 * f.length(),
+                "{f:?} {g:?} {point:?}: {w} vs {reference_w}"
+            );
+        }
+    }
+
+    fn check_translated_filament(end_y: f64) {
+        // At 1e16 adjacent x coordinates are 16 grid planes apart. Rounded
+        // quadrature nodes therefore leave gaps between six-plane stencils.
+        let a = [1e16, 0.0, 0.0];
+        let b = [1e16 + 8.0, end_y, 0.0];
+        let mut scratch = Scratch::default();
+        for (start, end) in [(a, b), (b, a)] {
+            let f = Filament::new(&filament(start, end, 0.0625, 0.0625)).unwrap();
+            let (lo, hi) = crate::pfft::bounding_box(std::slice::from_ref(&f));
+            let g = Grid::new(lo, hi, 0.125, 6);
+            assert_projection_matches_direct_sum(&g, &f, 8.0 * g.spacing, &mut scratch);
+        }
+    }
+
+    #[test]
+    fn translated_aligned_filament_preserves_stencil_gaps() {
+        check_translated_filament(0.0);
+    }
+
+    #[test]
+    fn translated_tilted_filament_preserves_stencil_gaps() {
+        check_translated_filament(0.5);
+    }
+
     /// Projects `segment` on grids of several stencil sizes, reusing one
     /// scratch, and compares with [`direct_sum`]. Returns whether the
     /// separable path was taken.
     fn check_against_direct_sum(segment: &Segment, scratch: &mut Scratch) -> bool {
         let f = Filament::new(segment).unwrap();
-        let table = OrderTable::new(QUADRATURE_TOLERANCE, QUADRATURE_MAX_ORDER);
         for stencil in [2, 3, 4, 6] {
             let g = Grid::new(Vector3::repeat(-3.0), Vector3::repeat(3.0), 0.25, stencil);
-            let p = project(&g, &f, 0.75, &table, scratch);
-            let reference = direct_sum(&g, &f, &scratch.rules);
-            let points = |p: &Projection| p.entries.iter().map(|e| e.0).collect::<Vec<_>>();
-            assert!(points(&p).windows(2).all(|w| w[0] < w[1]), "{segment:?}");
-            assert_eq!(points(&p), points(&reference), "{segment:?} {stencil}");
-            assert_eq!((p.lo, p.hi), (reference.lo, reference.hi), "{segment:?}");
-            for (got, want) in p.entries.iter().zip(&reference.entries) {
-                assert!(
-                    (got.1 - want.1).abs() <= 1e-14 * f.length(),
-                    "{segment:?} {stencil} {:?}: {} vs {}",
-                    got.0,
-                    got.1,
-                    want.1
-                );
-            }
+            assert_projection_matches_direct_sum(&g, &f, 0.75, scratch);
         }
         separable_axes(&[f.direction(), f.width_dir(), f.height_dir()]).is_some()
     }
