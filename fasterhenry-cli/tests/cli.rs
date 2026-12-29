@@ -1665,6 +1665,53 @@ fn touchstone_writer_requires_positive_finite_references() {
     }
 }
 
+#[test]
+fn touchstone_writer_requires_one_port_sized_matrix_per_frequency() {
+    use fasterhenry_cli::touchstone::write_touchstone;
+
+    let problem = fasterhenry_cli::read_inputs(&fixture("twobar.inp")).unwrap();
+    let mut sweep = fasterhenry_cli::run(&problem, Some(vec![0.0, 1e6])).unwrap();
+    let references = [50.0, 50.0];
+    let second = sweep.impedance_ohm.pop().unwrap();
+    let error = write_touchstone(&sweep, &references).unwrap_err();
+    assert!(error.contains("2 frequencies"), "{error}");
+
+    sweep.impedance_ohm.push(second.clone());
+    sweep.impedance_ohm.push(second);
+    let error = write_touchstone(&sweep, &references).unwrap_err();
+    assert!(error.contains("2 frequencies"), "{error}");
+    sweep.impedance_ohm.pop();
+
+    for (rows, cols) in [(1, 1), (3, 3), (2, 1), (1, 2)] {
+        sweep.impedance_ohm[1] = nalgebra::DMatrix::zeros(rows, cols);
+        let error = write_touchstone(&sweep, &references).unwrap_err();
+        assert!(
+            error.contains("1e6 Hz") && error.contains(&format!("{rows}x{cols}")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn touchstone_writer_requires_finite_non_negative_frequencies() {
+    use fasterhenry_cli::touchstone::write_touchstone;
+
+    let problem = fasterhenry_cli::read_inputs(&fixture("twobar.inp")).unwrap();
+    let mut sweep = fasterhenry_cli::run(&problem, Some(vec![1e6, -0.0])).unwrap();
+    let references = [50.0, 50.0];
+    let text = write_touchstone(&sweep, &references).unwrap();
+    assert!(text.lines().any(|line| line.starts_with("0e0 ")));
+
+    for bad in [-100.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        sweep.frequencies_hz[1] = bad;
+        let error = write_touchstone(&sweep, &references).unwrap_err();
+        assert!(
+            error.contains("frequency") && error.contains("finite"),
+            "{error}"
+        );
+    }
+}
+
 /// A refused `--touchstone` request fails before any output is created or
 /// truncated.
 #[test]

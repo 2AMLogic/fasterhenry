@@ -63,9 +63,17 @@ pub fn port_references(values: &[f64], ports: usize) -> Result<Vec<f64>, String>
     }
 }
 
-/// The indices of `frequencies_hz` in increasing frequency order, or an
-/// error naming a repeated frequency, which a Touchstone file cannot hold.
+/// The indices of `frequencies_hz` in increasing frequency order.
+/// Rejects non-finite, negative or repeated frequencies. DC is allowed.
 pub fn frequency_order(frequencies_hz: &[f64]) -> Result<Vec<usize>, String> {
+    for (index, &frequency) in frequencies_hz.iter().enumerate() {
+        if !frequency.is_finite() || frequency < 0.0 {
+            return Err(format!(
+                "frequency {} is {frequency:e} Hz: expected a finite non-negative frequency",
+                index + 1
+            ));
+        }
+    }
     let mut order: Vec<usize> = (0..frequencies_hz.len()).collect();
     order.sort_by(|&a, &b| frequencies_hz[a].total_cmp(&frequencies_hz[b]));
     match order
@@ -208,8 +216,10 @@ fn comment_text(label: &str) -> String {
 ///
 /// # Errors
 ///
-/// Returns an error for an invalid reference value or count, a repeated
-/// frequency, or a singular, ill-conditioned or non-finite conversion.
+/// Returns an error for an invalid reference value or count, a non-finite,
+/// negative or repeated frequency, or a singular, ill-conditioned or
+/// non-finite conversion. Each frequency must have one impedance matrix
+/// with one row and column per port.
 pub fn write_touchstone(result: &SweepResult, references: &[f64]) -> Result<String, String> {
     let n = result.ports.len();
     if n == 0 || references.len() != n {
@@ -225,6 +235,23 @@ pub fn write_touchstone(result: &SweepResult, references: &[f64]) -> Result<Stri
         ));
     }
     let order = frequency_order(&result.frequencies_hz)?;
+    let frequencies = result.frequencies_hz.len();
+    let matrices = result.impedance_ohm.len();
+    if matrices != frequencies {
+        return Err(format!(
+            "the sweep has {frequencies} frequencies and {matrices} impedance matrices: \
+             expected one matrix per frequency"
+        ));
+    }
+    for (frequency, matrix) in result.frequencies_hz.iter().zip(&result.impedance_ohm) {
+        let (rows, cols) = matrix.shape();
+        if (rows, cols) != (n, n) {
+            return Err(format!(
+                "impedance matrix at {frequency:e} Hz is {rows}x{cols}: expected {n}x{n} \
+                 for {n} ports"
+            ));
+        }
+    }
 
     let mut text = String::new();
     let _ = writeln!(text, "! fasterhenry {}", env!("CARGO_PKG_VERSION"));
