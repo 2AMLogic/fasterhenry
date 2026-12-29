@@ -12,6 +12,12 @@ const PSD_ROUNDING: f64 = 1e-9;
 /// Two ports: a Manhattan chain (two blocks: x and y bundles) and a bar
 /// beside it.
 fn two_port() -> MeshSystem {
+    let (g, ports) = two_port_geometry();
+    MeshSystem::assemble(&g, &ports, &Discretization::uniform(4, 3)).unwrap()
+}
+
+/// The geometry and ports of [`two_port`].
+pub(super) fn two_port_geometry() -> (Geometry, [Port; 2]) {
     let mut g = Geometry::new();
     let mut add = |x: f64, y: f64| g.add_node(Node::new(x, y, 0.0)).unwrap();
     let nodes = [
@@ -27,7 +33,7 @@ fn two_port() -> MeshSystem {
             .unwrap();
     }
     let ports = [Port::new(nodes[0], nodes[3]), Port::new(nodes[4], nodes[5])];
-    MeshSystem::assemble(&g, &ports, &Discretization::uniform(4, 3)).unwrap()
+    (g, ports)
 }
 
 fn error_at(system: &MeshSystem, circuit: &ModeCircuit, frequency: f64) -> f64 {
@@ -45,7 +51,7 @@ fn smallest_scaled_eigenvalue(m: &DMatrix<f64>) -> f64 {
     SymmetricEigen::new(scaled).eigenvalues.min()
 }
 
-fn assert_passive(circuit: &ModeCircuit) {
+pub(super) fn assert_passive(circuit: &ModeCircuit) {
     for (name, matrix) in [
         ("R", circuit.resistance_matrix()),
         ("L", circuit.inductance_matrix()),

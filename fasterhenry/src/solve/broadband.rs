@@ -72,6 +72,16 @@
 //! circuit. The reported error is the largest of all of these. Frequencies
 //! between the samples are not proven to be within it; the error is a smooth
 //! function of `log f` on the scale of the sampling.
+//!
+//! # The iterative path
+//!
+//! [`IterativeSystem::broadband_circuit`](crate::IterativeSystem::broadband_circuit)
+//! builds the same kind of circuit, against
+//! [`IterativeSystem::impedance`](crate::IterativeSystem::impedance) as the
+//! reference, from the matrix-free system: a passive moment-matching
+//! reduction on a Krylov basis, never forming the dense blocks. The method,
+//! its sampling and how it keeps passivity with the approximate operator are
+//! documented in `solve/broadband/iterative.rs` (private to the crate).
 
 use std::f64::consts::TAU;
 
@@ -205,7 +215,9 @@ impl ModeCircuit {
 pub struct BroadbandCircuit {
     /// The kept circuit.
     pub circuit: ModeCircuit,
-    /// Modes of the full reduction.
+    /// Modes before any was left out: of the full reduction on the dense
+    /// path; on the iterative path, the size of its Krylov basis (see
+    /// [`IterativeSystem::broadband_circuit`](crate::IterativeSystem::broadband_circuit)).
     pub total_modes: usize,
     /// The band, hertz: lower and upper edge.
     pub band_hz: (f64, f64),
@@ -231,16 +243,42 @@ pub enum BroadbandError {
          or fails its numerical checks), so there is no broadband circuit"
     )]
     NoReduction,
-    /// Rounding in the circuit form keeps it from the requested error.
+    /// Even the complete reduction misses the request: rounding limits the
+    /// dense path; on the iterative path the accuracy of its solves does, or
+    /// its basis reached the memory budget.
     #[error(
         "the circuit reaches an error of {measured:e} over the band, not the requested \
-         {tolerance:e}: rounding in the circuit form limits it"
+         {tolerance:e}: the reduction's own accuracy limits it"
     )]
     ToleranceNotMet {
         /// The measured error.
         measured: f64,
         /// The requested one.
         tolerance: f64,
+    },
+    /// The iterative reduction failed one of its numerical checks, so there
+    /// is no fallback: the system is not a symmetric-definite pencil on its
+    /// Krylov basis. The dense path would keep its direct LU instead.
+    #[error(
+        "the iterative reduction failed its numerical checks ({reason}), so there is no \
+         broadband circuit"
+    )]
+    ReductionRejected {
+        /// The check that failed, and the value it found.
+        reason: String,
+    },
+    /// A circuit that would not be passive is not returned: the smallest
+    /// scaled eigenvalue of its `R` or `L` (the measure of the
+    /// [module documentation](self)) is below `−BROADBAND_ROUNDING_FLOOR`.
+    #[error(
+        "the circuit's {matrix} matrix is not positive semidefinite to rounding (smallest \
+         scaled eigenvalue {smallest:e}), so it is not returned"
+    )]
+    NotPassive {
+        /// Which matrix.
+        matrix: &'static str,
+        /// Its smallest scaled eigenvalue.
+        smallest: f64,
     },
     /// A reference solve failed.
     #[error(transparent)]
@@ -267,6 +305,34 @@ struct Modes {
 }
 
 impl Modes {
+    /// The modes of a complete reduction in the circuit's form: the DC port
+    /// resistance `R_pp − Σ uᵢ uᵢᵀ` taken from a direct solve rather than
+    /// from the sum, and the time constants rounding puts at zero made
+    /// exactly zero, with their mutual inductances.
+    fn new(
+        dc_resistance: DMatrix<f64>,
+        mut time_constants: Vec<f64>,
+        u: DMatrix<f64>,
+        mut w: DMatrix<f64>,
+    ) -> Self {
+        let dc_resistance = (&dc_resistance + dc_resistance.transpose()) * 0.5;
+        let m = time_constants.len();
+        let slowest = time_constants.iter().fold(0.0_f64, |a, &b| a.max(b));
+        let rounding = ZERO_TIME_CONSTANT_ROUNDS * m as f64 * f64::EPSILON * slowest;
+        for (i, lambda) in time_constants.iter_mut().enumerate() {
+            if *lambda <= rounding {
+                *lambda = 0.0;
+                w.row_mut(i).fill(0.0);
+            }
+        }
+        Self {
+            dc_resistance,
+            time_constants,
+            u,
+            w,
+        }
+    }
+
     fn of(reduction: &ModalReduction<'_>) -> Self {
         let system = reduction.system;
         let p = system.counts.ports;
@@ -283,21 +349,7 @@ impl Modes {
             w.rows_mut(first, eigenvalues.len()).copy_from(block_w);
             time_constants.extend_from_slice(eigenvalues);
         }
-        let dc_resistance = (&dc_resistance + dc_resistance.transpose()) * 0.5;
-        let slowest = time_constants.iter().fold(0.0_f64, |a, &b| a.max(b));
-        let rounding = ZERO_TIME_CONSTANT_ROUNDS * m as f64 * f64::EPSILON * slowest;
-        for (i, lambda) in time_constants.iter_mut().enumerate() {
-            if *lambda <= rounding {
-                *lambda = 0.0;
-                w.row_mut(i).fill(0.0);
-            }
-        }
-        Self {
-            dc_resistance,
-            time_constants,
-            u,
-            w,
-        }
+        Modes::new(dc_resistance, time_constants, u, w)
     }
 
     /// The circuit with the modes marked in `kept`, the rest condensed into
@@ -514,3 +566,5 @@ impl MeshSystem {
 
 #[cfg(test)]
 mod tests;
+
+mod iterative;

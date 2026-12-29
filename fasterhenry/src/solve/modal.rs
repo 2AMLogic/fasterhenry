@@ -84,6 +84,21 @@ pub(super) enum Rejection {
     NegativeEigenvalue(f64),
 }
 
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cholesky => write!(f, "the reduced resistance is not positive definite"),
+            Self::NonFinite => write!(f, "a value of the reduction is not finite"),
+            Self::EigenSolver => write!(f, "the eigensolver did not converge"),
+            Self::NegativeEigenvalue(ratio) => write!(
+                f,
+                "a time constant is negative beyond rounding ({ratio:e} of the largest): the \
+                 inductance is not positive semidefinite on the reduced basis"
+            ),
+        }
+    }
+}
+
 /// Workspace estimates beyond the assembled mesh, in bytes. Reserve all final
 /// blocks first so that parallel preparation and a subsequent direct fallback
 /// can each fit alongside them.

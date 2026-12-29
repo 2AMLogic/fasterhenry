@@ -32,6 +32,10 @@ enforces this over every published document.
   Touchstone (`.sNp`) S-parameter file, with one reference impedance or one
   per port (issue #560).
   [Format](https://github.com/2AMLogic/fasterhenry/blob/main/docs/output-formats.md).
+- `IterativeSystem::broadband_circuit`: a passive broadband RL circuit from
+  the matrix-free system, by multipoint moment matching on a Krylov basis
+  without dense assembly, qualified against iterative solves over the band
+  (#576). `BroadbandError` gains `ReductionRejected` and `NotPassive`.
 - `--spice-broadband OUT_CIR --spice-band FMIN FMAX [--spice-tol REL]`
   writes a SPICE subcircuit valid over a band, from the modal reduction of
   the dense path (issue #525), keeping only the modes the error needs. The

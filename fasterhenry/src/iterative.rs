@@ -386,6 +386,94 @@ impl IterativeSystem {
         solve_bytes(self.counts, &self.gmres, self.operator.workspace_bytes())
     }
 
+    /// The port blocks of the mesh matrices, `(R_pp, L_pp, R_ep, L_ep)`, for
+    /// the [broadband circuit](crate::solve::broadband).
+    pub(crate) fn port_blocks(
+        &self,
+    ) -> (&DMatrix<f64>, &DMatrix<f64>, &DMatrix<f64>, &DMatrix<f64>) {
+        (&self.r_pp, &self.l_pp, &self.r_ep, &self.l_ep)
+    }
+
+    /// `(M_e (R + σL) M_eᵀ)⁻¹ · rhs` for a real `shift` `σ ≥ 0` in rad/s,
+    /// one GMRES solve per column of `rhs`, for the broadband reduction's
+    /// Krylov basis. A column that does not converge is reported with its
+    /// index in place of a port, and `σ/2π` in place of the frequency.
+    pub(crate) fn solve_shifted_columns(
+        &self,
+        shift: f64,
+        rhs: &DMatrix<f64>,
+    ) -> Result<DMatrix<f64>, SolveError> {
+        let diagonal: Vec<f64> = self
+            .r_diag
+            .iter()
+            .zip(&self.l_diag)
+            .map(|(r, l)| r + shift * l)
+            .collect();
+        solve_internal_gmres(
+            rhs,
+            |x| {
+                if shift == 0.0 {
+                    return self.apply_dc(x);
+                }
+                let current = self.scatter(x);
+                let mut drop = self.operator.apply(&current);
+                for ((d, c), r) in drop.iter_mut().zip(&current).zip(&self.resistances) {
+                    *d = r * c + shift * *d;
+                }
+                gather(&self.mesh, x.len(), &drop)
+            },
+            &diagonal,
+            &self.gmres,
+            shift / std::f64::consts::TAU,
+        )
+        .map(|(solved, _)| solved)
+    }
+
+    /// `√R · M_eᵀ · x`, the branch currents of the internal loop currents `x`
+    /// weighted so that their Euclidean product is that of `M_e R M_eᵀ`.
+    pub(crate) fn resistive_branches(&self, x: &[f64]) -> Vec<f64> {
+        let mut branch = self.scatter(x);
+        for (b, r) in branch.iter_mut().zip(&self.resistances) {
+            *b *= r.sqrt();
+        }
+        branch
+    }
+
+    /// `M_e L M_eᵀ · X`, with `L` the pFFT operator, over the real columns
+    /// of `X`: two columns to one paired product
+    /// ([`PfftOperator::apply_complex_with`]), in the caller's workspace.
+    pub(crate) fn apply_inductance(
+        &self,
+        workspace: &mut PfftWorkspace,
+        x: &DMatrix<f64>,
+    ) -> DMatrix<f64> {
+        let (m, n) = x.shape();
+        let mut product = DMatrix::zeros(m, n);
+        for c in (0..n).step_by(2) {
+            let branch = |k: usize| -> Vec<f64> {
+                timed(Stage::LoopBasis, || {
+                    self.scatter(&x.as_slice()[k * m..][..m])
+                })
+            };
+            let mut current: Vec<C64> = branch(c).into_iter().map(|re| C64::new(re, 0.0)).collect();
+            let alone = c + 1 == n;
+            if !alone {
+                for (v, im) in current.iter_mut().zip(branch(c + 1)) {
+                    v.im = im;
+                }
+            }
+            let flux = self.operator.apply_complex_with(workspace, &current);
+            let loops = timed(Stage::LoopBasis, || gather(&self.mesh, m, &flux));
+            for (i, z) in loops.into_iter().enumerate() {
+                product[(i, c)] = z.re;
+                if !alone {
+                    product[(i, c + 1)] = z.im;
+                }
+            }
+        }
+        product
+    }
+
     /// `Z(ω)` at every one of `frequencies` (hertz), with provenance; the
     /// iterative counterpart of [`MeshSystem::sweep`](crate::MeshSystem::sweep).
     ///
