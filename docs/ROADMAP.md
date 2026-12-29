@@ -121,9 +121,11 @@ done-when.
   ahead per thread at 20 000 filaments (`benchmarks.md`, "Speed"). The
   paired profile (`benchmarks.md`, "Where the iterative path spends its
   time"), on one thread and on all 16, puts most of a one-frequency run in
-  operator set-up at either thread count, led by grid projection. The next
-  step is to make projection in `pfft/grid.rs` cheaper. The operator
-  product, which speeds up least with threads, follows.
+  operator set-up at either thread count, led by grid projection. Projection
+  has since been made much cheaper (#559), and the profile has not been
+  re-run. The next step is to re-run it, then take near-field precorrection,
+  the second row before that change. The operator product, which speeds up
+  least with threads, follows.
 
 ## Blocked and waiting
 
