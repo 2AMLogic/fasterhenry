@@ -17,7 +17,8 @@ there, never committed) and asserts the test did not take its skip path.
 Every PyPEEC- or reference-backed gate in this document prints a **positive
 marker on stdout** once its comparison has completed and passed —
 `SPIRAL GATE PASSED`, `SLOT GATE PASSED`, `CONTACT GATE PASSED`,
-`CROSS-SECTION GATE PASSED` — and the CI step counts occurrences of that
+`CROSS-SECTION GATE PASSED`, `COUPLED Z GATE PASSED`, and
+`COUPLED S GATE PASSED` — and the CI step counts occurrences of that
 marker against an exact expected number. § "High-frequency refinement
 (issue #353)" follows the same convention (`REFINEMENT GATE PASSED`) even
 though it is backed by no external reference: a gate that is `#[ignore]`d
@@ -66,8 +67,8 @@ passes the 2 % bound while the two sides describe different spirals.
 What is shared is therefore the geometry **statement**, as data. Every
 reference JSON carries a `geometry` object naming the parameters that run
 actually solved (`fixture_geometry` in `tools/pypeec_reference.py`), and
-every gate runs `common::assert_reference_geometry` against its own
-constants **before** comparing a single impedance. A drift then fails
+each gate checks it against the constants used to build its mesh **before**
+comparing a single impedance. A drift then fails
 naming the field that moved, rather than surfacing — if at all — as an
 impedance deviation:
 
@@ -146,6 +147,106 @@ here, not a defect of the engine.
 - **Analytic DC resistance**: the series sum `l_k / (σ w t)` over the
   eight segments.
 
+
+## Coupled two-port impedance and Touchstone
+
+The two copper bars have a 128 µm terminal separation, widths of 8 and
+12 µm, an 8 µm thickness, a 2 µm edge gap, and σ = 5.8 × 10⁷ S/m.
+In µm, port 1 runs from positive (0, 4, 4) to negative (128, 4, 4)
+and port 2 from positive (128, 16, 4) to negative (0, 16, 4).
+Their unequal widths distinguish the drive columns. Their opposing
+polarities give negative mutual inductance.
+
+PyPEEC 5.8.0 uses 20,640 conductor voxels on a 129 × 22 × 8 grid of
+1 µm cubes. The terminal planes pass through the centres of the end
+slices, so their separation stays fixed when refining the pitch. At each
+frequency PyPEEC independently drives (1, 0) A and (0, 1) A. Each
+negative pad fixes its conductor's voltage reference. A zero-current
+source with zero shunt admittance leaves the idle port open. The generator
+checks the solve status and both pads' net currents before writing each
+column of signed positive-minus-negative voltages.
+
+| Frequency | Copper skin depth | PyPEEC Re Z11 / Re Z22 | PyPEEC Re Z21 | PyPEEC M21 |
+|---|---:|---:|---:|---:|
+| DC | ∞ | 34.483 / 22.989 mΩ | 0 | — |
+| 250 kHz | 132.17 µm | 34.483 / 22.989 mΩ | 0.2053 nΩ | −55.709 pH |
+| 250 MHz | 4.180 µm | 38.854 / 25.777 mΩ | 0.31877 mΩ | −55.683 pH |
+
+Both Rust solvers use the same skin-depth grading over the entire sweep.
+At 250 MHz the surface-cell target is 0.25 skin depths, the inward ratio
+is 1.25, and the cap is 32 per axis. This gives 7 × 7 and 8 × 7
+filaments (105 total). The CLI test parses the writer's real/imaginary
+pairs in S11, S21, S12, S22 order. It computes the reference from PyPEEC
+using Aᵢⱼ = Zᵢⱼ / √(RᵢRⱼ) and S = (A − I)(A + I)⁻¹.
+
+The following are maximum absolute relative errors across the applicable
+ports and frequencies, measured against the 1 µm voxel reference.
+
+| Impedance comparison | Dense | Iterative | Bound |
+|---|---:|---:|---:|
+| Real self at DC and 250 kHz | 2.00 × 10⁻⁷ % | 2.00 × 10⁻⁷ % | 0.0001 % |
+| Real self at 250 MHz | 0.130 % | 0.130 % | 1.5 % |
+| Real mutual at 250 kHz | 3.3172 % | 3.3171 % | 6 % |
+| Real mutual at 250 MHz | 1.603 % | 1.603 % | 6 % |
+| Imaginary Z, all four entries | 0.0407 % | 0.0407 % | 0.2 % |
+| Signed M21 = Im Z21 / (2πf) at AC | 0.00872 % | 0.00872 % | 0.2 % |
+
+| Touchstone comparison | 50 / 50 Ω | 50 / 75 Ω | Bound |
+|---|---:|---:|---:|
+| Real reflection, relative to 1 + Re Sᵢᵢ | 0.129 % | 0.129 % | 1.5 % |
+| Real transmission, both directions | 4.18 % | 9.83 % | 15 % |
+| Imaginary S, all four entries | 0.0405 % | 0.0405 % | 0.2 % |
+
+Changing the voxel pitch gives the following changes relative to the
+1 µm reference at 250 MHz. The real transmission includes cancellation
+between the resistive and reactive terms in the two-port conversion.
+That makes the 50 / 75 Ω real component especially sensitive to resolution.
+
+| Voxel pitch | Largest change in real self Z | Change in real mutual Z | Largest change in imaginary Z | Change in Re S21, 50 / 50 Ω | Change in Re S21, 50 / 75 Ω |
+|---|---:|---:|---:|---:|---:|
+| 2 µm | 1.06 % | 5.63 % | 0.075 % | 14.62 % | 34.34 % |
+| 0.5 µm | 0.267 % | 1.37 % | 0.0194 % | 3.56 % | 8.35 % |
+
+Halving the filament surface target to 0.125δ gives 230 filaments and
+moves the 250 MHz mutual resistance by 3.04 % and either self resistance
+by at most 0.262 %. The 6 % mutual and 1.5 % self bounds cover both
+mesh studies. At DC the self resistance is length / (σ × area), and at
+250 kHz the 2 µm and 1 µm self resistances differ by less than
+1.4 × 10⁻⁶ %. This permits the tighter low-frequency self bound.
+
+The absolute error floors are 10⁻¹⁴ Ω per Z component and 10⁻¹⁵ per S
+component. Reciprocity in each Z matrix has a 10⁻⁶ relative bound with
+the same absolute floor. Even the smallest nonzero real transmission
+(−5.61 × 10⁻¹² at 250 kHz, 50 / 75 Ω) is tested on its own scale.
+Setting the 250 MHz mutual resistance to zero changes Re S21 at
+50 / 50 Ω from −4.99 × 10⁻⁶ to −1.77 × 10⁻⁵.
+
+Run the CI comparisons from the workspace root in Bash.
+
+```bash
+set -euo pipefail
+python3 -m venv /tmp/pypeec-venv
+/tmp/pypeec-venv/bin/pip install pypeec==5.8.0
+mkdir -p target
+export FASTERHENRY_PYPEEC_COUPLED_REFERENCE="$PWD/target/coupled.json"
+OPENBLAS_NUM_THREADS=1 /tmp/pypeec-venv/bin/python tools/pypeec_reference.py \
+  --fixture coupled --out "$FASTERHENRY_PYPEEC_COUPLED_REFERENCE"
+cargo test -p fasterhenry -p fasterhenry-cli \
+  --test coupled_pypeec_validation --test coupled_touchstone_validation -- --nocapture 2>&1 \
+  | tee target/coupled-validation.log
+./tools/assert-gate-ran.sh target/coupled-validation.log 'COUPLED Z GATE PASSED' 2 'coupled Z'
+./tools/assert-gate-ran.sh target/coupled-validation.log 'COUPLED S GATE PASSED' 2 'coupled S'
+```
+
+To reproduce the voxel refinement, keep the CI reference and generate
+the other two pitches alongside it.
+
+```bash
+for pitch in 2 0.5; do
+  OPENBLAS_NUM_THREADS=1 /tmp/pypeec-venv/bin/python tools/pypeec_reference.py \
+    --fixture coupled --voxel-um "$pitch" --out "target/coupled-${pitch}um.json"
+done
+```
 
 ## Ground planes (issue #22)
 
