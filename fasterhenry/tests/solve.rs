@@ -1009,6 +1009,33 @@ fn repeated_iterative_solves_are_bit_identical() {
     }
 }
 
+/// Frequencies solved concurrently on one system, as a sweep does, give the
+/// serial results bit for bit: no solve sees another's pFFT workspace.
+#[test]
+fn concurrent_iterative_solves_match_serial_ones() {
+    let (geometry, ports, discretization) = coupled_structure();
+    let system = IterativeSystem::assemble(
+        &geometry,
+        &ports,
+        &discretization,
+        &IterativeParams::default(),
+    )
+    .unwrap();
+    let frequencies = [1e5, 1e6, 1e7, 1e8, 1e9, 3e9, 1e10, 2e10];
+    let serial: Vec<_> = frequencies
+        .iter()
+        .map(|&f| system.impedance(f).unwrap())
+        .collect();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    for _ in 0..3 {
+        let swept = pool.install(|| system.sweep(&frequencies).unwrap());
+        assert_eq!(swept.impedance_ohm, serial);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Choosing a path: the dense/iterative size threshold
 // ---------------------------------------------------------------------------

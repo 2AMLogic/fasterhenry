@@ -26,8 +26,11 @@ pub(crate) enum Stage {
     KernelTransform,
     /// The Jacobi preconditioner's loop diagonals.
     Diagonals,
-    /// The near-field sparse product of one operator product.
+    /// The near-field sparse product of one real operator product.
     NearProduct,
+    /// The near-field sparse product of one paired (complex) operator
+    /// product: the same row of the profile, counted as two real products.
+    NearProductPair,
     /// Spreading filament currents onto the grid.
     Spread,
     /// The FFT convolution.

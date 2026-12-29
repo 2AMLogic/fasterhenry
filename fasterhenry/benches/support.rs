@@ -20,9 +20,7 @@
 //! `fasterhenry/src/pfft/cloud_draws.rs`, which this file includes
 //! inward (issue #372).
 
-use fasterhenry::{
-    Counts, Filament, Geometry, GmresParams, IterativeSystem, Node, Port, Segment, SegmentDef,
-};
+use fasterhenry::{Counts, Filament, Geometry, IterativeSystem, Node, Port, Segment, SegmentDef};
 
 // The random-filament draw sequence (LCG, density rule, bar geometry) is
 // published source shared with the library's `#[cfg(test)]` `profile`
@@ -111,16 +109,10 @@ pub const fn dense_model_bytes(counts: Counts) -> usize {
     8 * n * n + 2 * 16 * m * m
 }
 
-/// Bytes the iterative path must hold at its peak for an assembled
-/// [`IterativeSystem`]: the pFFT operator itself (`PfftStats::memory_bytes`),
-/// GMRES's `restart + 1` Krylov vectors of complex internal-loop currents,
-/// and the transient FFT work buffers one product needs.
+/// The assembled pFFT operator plus the working memory the sweep budgets
+/// for one concurrent solve on this Rayon pool.
 pub fn iterative_model_bytes(system: &IterativeSystem) -> usize {
-    let counts = system.counts();
-    let stats = system.operator_stats();
-    let fft_points: usize = stats.fft_dims.iter().product();
-    let krylov = (GmresParams::default().restart + 1) * counts.internal_meshes * 16;
-    stats.memory_bytes + krylov + 4 * fft_points * 16
+    system.operator_stats().memory_bytes + system.solve_workspace_bytes()
 }
 
 /// Upper bound on the filament count to sweep, from the

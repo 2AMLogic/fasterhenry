@@ -158,7 +158,10 @@ one path to the other.
 - **Memory**: *model* is what each path must hold by construction (`8n²`
   for `L` plus `16m²` twice for the complex `m × m` internal-loop block it
   factorizes, against `PfftStats::memory_bytes` plus GMRES's `restart + 1`
-  Krylov vectors and the transient FFT buffers) — machine-independent.
+  Krylov vectors and four padded complex grids in this historical table).
+  The scaling bench and smoke test now use the sweep's per-solve estimate,
+  which includes Krylov and branch work vectors and a fresh pFFT workspace
+  sized for the current Rayon pool.
   *peak* is the process high-water mark (`VmHWM`) around each measurement.
 
 | filaments | loops | dense s | dense model | dense peak | iterative s | iterative model | iterative peak | GMRES its |
@@ -320,6 +323,11 @@ iterations and 15 operator products, and the printed impedance is identical
 for one thread and 16 at each size. The unit-test build records the timing,
 and the smoke test verifies bit-identical impedance with the recorder
 enabled.
+
+Since #565 an AC solve applies `L` to the real and imaginary parts in one
+paired product (see [below](#paired-complex-products-565)) rather than two
+concurrent ones. The profile counts it as two operator products, so the
+counts above still read the same.
 
 #### One thread: 9800 filaments (49 bars), 3 repeats
 
@@ -529,6 +537,61 @@ An earlier one-thread measurement of this profile (commit `d4f0b0f54575`,
 rustc 1.99.0, on a shared host at a load average of 61–67) ran 48–70 %
 longer per size with wider spreads, and ranked the same two stages first with
 shares within 4 percentage points of these. These tables replace it.
+
+#### Paired complex products (#565)
+
+The six tables above predate #565, which made each complex product of the AC
+solve one paired convolution per active direction component (instead of the
+two real products' 2, 2 or 4 passes for 1, 2 or 3 components), walk the near
+field and projection tables once for both parts, keep the grid and FFT buffers
+in one workspace per solve, and tile the plane transpose. The tables have not
+been re-measured.
+
+`cargo bench -p fasterhenry --bench pfft_product` times one steady-state
+product, set-up excluded: 3 warm-up rounds, 21 repeats, the variants by turns.
+Measured before (`a2f60cb`, the same harness without the paired row) and after
+(`4584067`), two alternating rounds each, on one shared Linux 7.0 host (AMD
+Ryzen AI Max+ 395, 32 CPUs, load average 12–25, not pinned), rustc 1.100.1,
+default pFFT parameters. Each cell is the two rounds' median, in milliseconds.
+
+| workload (grid → FFT) | threads | two real `apply`, before | paired, after | real `apply`, before → after |
+|---|---|---|---|---|
+| meander, 9800 (288×287×8 → 576×576×15) | 1 | 176, 189 | 118, 123 | 88, 95 → 86, 93 |
+| meander, 9800 | 8 | 150, 112 | 86, 90 | 91, 86 → 96, 89 |
+| meander, 29 928 (497×497×8 → 1000×1000×15) | 1 | 601, 599 | 400, 391 | 303, 299 → 299, 283 |
+| meander, 29 928 | 8 | 418, 411 | 266, 266 | 212, 209 → 225, 224 |
+| 3-D cloud, 10 000 (51³ → 108³) | 1 | 80, 67 | 43, 49 | 40, 33 → 34, 41 |
+| 3-D cloud, 10 000 | 8 | 83, 84 (lower quartile 24, 22) | 12, 12 (lower quartile 10, 11) | 8, 9 → 13, 9 |
+
+**Variability.** One-thread quartiles lie within a few per cent of the median,
+though whole rounds differ by up to 20 % (the cloud). The eight-thread times
+on this busy host are often bimodal: a 70–85 ms mode appears in every variant
+of the cloud, before and after, so its medians there say little; the fastest
+repeats were 13.8 ms before (both rounds) and 9.0 and 9.1 ms paired.
+
+**The real-only path.** Its eight-thread row above is timed between the other
+variants, whose allocations differ before and after. With
+`FASTERHENRY_PRODUCT_REAL_ONLY=1`, which runs the same call sequence on both
+sides, three alternating rounds gave 218, 214, 202 ms before and 201, 204, 205
+ms after at 29 928 filaments, and 71, 75, 76 against 74, 70, 65 ms at 9800.
+
+**Memory.** At `4584067`, fresh workspaces for the three workloads used 151,
+454 and 38 MB on one thread and 152, 456 and 40 MB on eight. Plane transposes
+now borrow the padded column buffer during both plane passes, and each
+component's potentials overwrite its sources. The sweep uses
+`PfftOperator::workspace_bytes()` for each fresh workspace on its Rayon pool.
+A reused workspace retains each buffer's largest capacity until dropped.
+The harness counted these allocations of 64 KiB or more per complex product:
+
+| workload, one thread | two real `apply`, before | paired, after (warmed up) |
+|---|---|---|
+| meander, 9800 | 22, 282 MB | 1, 0.2 MB |
+| meander, 29 928 | 22, 847 MB | 1, 0.5 MB |
+| 3-D cloud, 10 000 | 38, 135 MB | 1, 0.2 MB |
+
+The one remaining allocation is the returned branch vector. At eight threads
+the count before was 370–1240 (per-job transpose buffers); after, it is still
+one. Page faults were not measured.
 
 ## Multi-frequency sweeps: repeated LU against the modal reduction
 

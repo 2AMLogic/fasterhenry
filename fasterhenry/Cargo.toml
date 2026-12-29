@@ -54,3 +54,7 @@ harness = false
 [[bench]]
 name = "scaling"
 harness = false
+
+[[bench]]
+name = "pfft_product"
+harness = false

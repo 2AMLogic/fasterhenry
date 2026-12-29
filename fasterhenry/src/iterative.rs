@@ -17,9 +17,10 @@
 //!   [`PfftParams`];
 //! * the action of `Z_ee` on a vector of internal loop currents `x` is
 //!   `M_e · (R·c + jω·L·c)` with `c = M_eᵀ·x` the branch currents: two
-//!   sparse products with the loop basis, a diagonal, and two real pFFT
-//!   products (one each for the real and imaginary part of `c`, since `L`
-//!   is real);
+//!   sparse products with the loop basis, a diagonal, and one paired pFFT
+//!   product ([`PfftOperator::apply_complex_with`]: `L` is real, so the real
+//!   and imaginary parts of `c` share each FFT convolution), in buffers
+//!   reused throughout one solve;
 //! * `Z_ee⁻¹ · Z_ep` is solved column by column — one restarted
 //!   [GMRES](crate::gmres) solve per port — with a Jacobi (diagonal)
 //!   preconditioner;
@@ -30,7 +31,7 @@
 //! Memory is therefore `O(n)` in the number of filaments — the operator, a
 //! few branch vectors and `restart + 1` Krylov vectors of the internal loop
 //! count — instead of the dense path's `O(n²)`, and each GMRES iteration
-//! costs two pFFT products.
+//! costs one paired pFFT product.
 //!
 //! # One GMRES solve per port
 //!
@@ -67,6 +68,7 @@
 //! [`DENSE_PATH_MAX_FILAMENTS`](crate::DENSE_PATH_MAX_FILAMENTS) filaments
 //! and selects this path above it (measurements in `docs/benchmarks.md`).
 
+use std::cell::RefCell;
 use std::time::Instant;
 
 use nalgebra::{ComplexField, DMatrix};
@@ -79,7 +81,7 @@ use crate::geometry::Geometry;
 use crate::gmres::{gmres, GmresOutcome, GmresParams};
 use crate::inductance::{mutual_inductance, self_inductance, KernelError};
 use crate::mesh::{MeshMatrix, Port};
-use crate::pfft::{PfftOperator, PfftParams, PfftStats};
+use crate::pfft::{PfftOperator, PfftParams, PfftStats, PfftWorkspace};
 use crate::result::{Counts, SweepResult};
 use crate::solve::{
     check_frequency, complex_diagonal, complex_impedance, discretize_geometry, filament_resistance,
@@ -299,11 +301,12 @@ impl IterativeSystem {
         } else {
             let omega = std::f64::consts::TAU * frequency;
             let complex = |r, l| complex_impedance(r, l, omega);
+            let workspace = RefCell::new(PfftWorkspace::default());
             let diagonal = complex_diagonal(&self.r_diag, &self.l_diag, omega);
             schur_complement_gmres(
                 &complex(&self.r_ep, &self.l_ep),
                 &complex(&self.r_pp, &self.l_pp),
-                |x| self.apply_ac(omega, x),
+                |x| self.apply_ac(&mut workspace.borrow_mut(), omega, x),
                 &diagonal,
                 &self.gmres,
                 frequency,
@@ -340,6 +343,7 @@ impl IterativeSystem {
         frequency: f64,
         excitation: &[C64],
     ) -> Result<CurrentSolution, SolveError> {
+        let workspace = RefCell::new(PfftWorkspace::default());
         solve_currents(
             &CurrentsContext {
                 layout: &self.layout,
@@ -360,7 +364,7 @@ impl IterativeSystem {
                         if frequency == 0.0 {
                             self.apply_dc(x)
                         } else {
-                            self.apply_ac(omega, x)
+                            self.apply_ac(&mut workspace.borrow_mut(), omega, x)
                         }
                     },
                     &complex_diagonal(&self.r_diag, &self.l_diag, omega),
@@ -370,6 +374,16 @@ impl IterativeSystem {
                 Ok(x)
             },
         )
+    }
+
+    /// Estimated working bytes per concurrent AC solve on the current Rayon
+    /// pool: the port blocks of the mesh matrix and the Schur complement, the
+    /// Krylov basis, Hessenberg matrix and work vectors at GMRES's effective
+    /// restart length, branch vectors, and one fresh pFFT workspace. The
+    /// shared operator and the results a sweep retains are separate. The
+    /// count saturates at `usize::MAX`.
+    pub fn solve_workspace_bytes(&self) -> usize {
+        solve_bytes(self.counts, &self.gmres, self.operator.workspace_bytes())
     }
 
     /// `Z(ω)` at every one of `frequencies` (hertz), with provenance; the
@@ -386,13 +400,7 @@ impl IterativeSystem {
     /// As [`impedance`](Self::impedance); the first failing frequency in list
     /// order is reported.
     pub fn sweep(&self, frequencies: &[f64]) -> Result<SweepResult, SolveError> {
-        let stats = self.operator.stats();
-        let fft_points: usize = stats.fft_dims.iter().product();
-        // Krylov basis and work vectors, branch vectors, FFT buffers.
-        let bytes_per_solve = (self.gmres.restart + 4) * self.counts.internal_meshes * 16
-            + 8 * self.counts.filaments * 8
-            + 4 * fft_points * 16;
-        let concurrent = (SWEEP_MEMORY_BUDGET_BYTES / bytes_per_solve.max(1)).max(1);
+        let concurrent = (SWEEP_MEMORY_BUDGET_BYTES / self.solve_workspace_bytes().max(1)).max(1);
         FrequencySweep::new(frequencies)?.evaluate(
             &self.ports,
             self.counts,
@@ -424,28 +432,44 @@ impl IterativeSystem {
     }
 
     /// `M_e (R + jωL) M_eᵀ · x`, with `L` the pFFT operator.
-    fn apply_ac(&self, omega: f64, x: &[C64]) -> Vec<C64> {
-        let (re, im) = timed(Stage::LoopBasis, || {
-            let current = self.scatter(x);
-            let re: Vec<f64> = current.iter().map(|c| c.re).collect();
-            let im: Vec<f64> = current.iter().map(|c| c.im).collect();
-            (re, im)
-        });
-        let (flux_re, flux_im) =
-            rayon::join(|| self.operator.apply(&re), || self.operator.apply(&im));
+    fn apply_ac(&self, workspace: &mut PfftWorkspace, omega: f64, x: &[C64]) -> Vec<C64> {
+        let current = timed(Stage::LoopBasis, || self.scatter(x));
+        let flux = self.operator.apply_complex_with(workspace, &current);
         timed(Stage::LoopBasis, || {
-            let drop: Vec<C64> = (0..re.len())
-                .map(|b| {
-                    let r = self.resistances[b];
-                    C64::new(
-                        r * re[b] - omega * flux_im[b],
-                        r * im[b] + omega * flux_re[b],
-                    )
-                })
+            let drop: Vec<C64> = current
+                .iter()
+                .zip(&flux)
+                .zip(&self.resistances)
+                .map(|((c, f), &r)| C64::new(r * c.re - omega * f.im, r * c.im + omega * f.re))
                 .collect();
             gather(&self.mesh, x.len(), &drop)
         })
     }
+}
+
+/// [`IterativeSystem::solve_workspace_bytes`] for a problem of `counts`
+/// whose pFFT workspace takes `workspace` bytes.
+fn solve_bytes(counts: Counts, gmres: &GmresParams, workspace: usize) -> usize {
+    let (internal, ports) = (counts.internal_meshes, counts.ports);
+    let complex = |entries: usize| entries.saturating_mul(std::mem::size_of::<C64>());
+    // `ep`, `ee⁻¹·ep` and `epᵀ` are live together, as are three port-by-port
+    // matrices (in the Schur complement and again in the symmetrization).
+    let port_blocks = complex(
+        internal
+            .saturating_add(ports)
+            .saturating_mul(ports)
+            .saturating_mul(3),
+    );
+    let restart = gmres.effective_restart(internal);
+    // `restart + 1` basis vectors and three work vectors, and the diagonal.
+    let vectors = complex(restart.saturating_add(4).saturating_mul(internal));
+    // Column `j` of the Hessenberg matrix holds `j + 2` entries.
+    let hessenberg = complex(restart.saturating_mul(restart.saturating_add(3)) / 2);
+    // Four complex branch vectors.
+    let branches = complex(counts.filaments.saturating_mul(4));
+    [port_blocks, vectors, hessenberg, branches, workspace]
+        .into_iter()
+        .fold(0, usize::saturating_add)
 }
 
 /// `pp − epᵀ · ee⁻¹ · ep`, with `ee⁻¹ · ep` from
@@ -549,4 +573,42 @@ fn loop_inductance(filaments: &[Filament], row: &[(usize, f64)]) -> Result<f64, 
         }
     }
     Ok(own + 2.0 * mutual)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bytes(internal_meshes: usize, ports: usize, restart: usize) -> usize {
+        let counts = Counts {
+            nodes: 0,
+            segments: 0,
+            filaments: 100,
+            meshes: internal_meshes + ports,
+            internal_meshes,
+            ports,
+        };
+        let params = GmresParams {
+            restart,
+            ..GmresParams::default()
+        };
+        solve_bytes(counts, &params, 1000)
+    }
+
+    #[test]
+    fn solve_estimate_uses_the_effective_restart() {
+        for restart in [32, 1_000_000, usize::MAX] {
+            assert_eq!(bytes(31, 1, restart), bytes(31, 1, 31));
+        }
+        assert_eq!(bytes(31, 1, 0), bytes(31, 1, 1));
+        assert!(bytes(31, 1, 30) < bytes(31, 1, 31));
+        // No internal loops: no Krylov space, only ports, branches and FFT.
+        assert_eq!(bytes(0, 2, usize::MAX), 16 * (3 * 4 + 400) + 1000);
+    }
+
+    #[test]
+    fn solve_estimate_saturates() {
+        assert_eq!(bytes(usize::MAX / 2, 1, usize::MAX), usize::MAX);
+        assert_eq!(bytes(1, usize::MAX / 2, 1), usize::MAX);
+    }
 }

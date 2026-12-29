@@ -107,10 +107,9 @@ fn two_thousand_filaments_solve_within_budget() {
 /// path's working set, and in a handful of iterations.
 ///
 /// The memory assertion is on the two paths' *model* working sets — what
-/// each must hold by construction, which is machine-independent — so it
-/// regresses only if the operator or the preconditioner stops being linear,
-/// never because the runner was busy. Its factor is deliberately half the
-/// measured one: this guards the headline, it does not re-derive it.
+/// each needs on this Rayon pool — so the runner's instantaneous load does
+/// not affect the memory comparison. The test requires a factor of two
+/// against the historical 2.5× measurement.
 #[test]
 #[ignore = "release-mode performance smoke; see the module documentation"]
 fn iterative_path_holds_its_scaling_headline() {
