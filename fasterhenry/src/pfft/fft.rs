@@ -80,7 +80,8 @@ pub(crate) fn resize<T: Clone + Default>(buffer: &mut Vec<T>, len: usize) {
     }
 }
 
-/// Partition equal-cost FFT batches into at most one group per pool worker.
+/// Partition FFT batches into a few groups per worker so idle workers can
+/// steal remaining plane or column work during a concurrent solve.
 /// Each group owns a contiguous range of data and one slice of FFT scratch.
 struct FftGroups {
     data_per_group: usize,
@@ -90,7 +91,9 @@ struct FftGroups {
 
 impl FftGroups {
     fn new(batches: usize, batch_len: usize, scratch_len: usize) -> Self {
-        let batches_per_group = batches.div_ceil(rayon::current_num_threads());
+        let workers = rayon::current_num_threads();
+        let max_groups = if workers == 1 { 1 } else { 4 * workers };
+        let batches_per_group = batches.div_ceil(max_groups);
         let groups = batches.div_ceil(batches_per_group);
         // A nonzero stride lets even scratch-free plans zip disjoint slices.
         let scratch_per_group = scratch_len.max(1);
@@ -602,11 +605,12 @@ mod tests {
             .collect();
         let [m0, m1, m2] = conv.padded_dims();
         let grid_values = (dims[0] + m0) * m1 * m2;
-        let per_worker = (0..3)
-            .map(|axis| conv.axis_scratch(axis))
-            .max()
-            .unwrap()
-            .max(1);
+        // Even with enough workers for every plane or column batch, only
+        // the 1-D plans' scratch may be held in addition to the two grids.
+        let plane_scratch = dims[0] * conv.axis_scratch(1).max(conv.axis_scratch(2)).max(1);
+        let batches = conv.padded_len().div_ceil(conv.column_batch());
+        let column_scratch = batches * conv.axis_scratch(0).max(1);
+        let bound = grid_values + plane_scratch.max(column_scratch);
         for workers in [1, 4, 16] {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(workers)
@@ -623,10 +627,7 @@ mod tests {
                     held * std::mem::size_of::<Complex64>(),
                     conv.workspace_bytes()
                 );
-                assert!(
-                    held <= grid_values + workers * per_worker,
-                    "{workers} workers held {held} values"
-                );
+                assert!(held <= bound, "{workers} workers held {held} values");
                 for (got, want) in potential.iter().zip(&source) {
                     assert!((got - want).norm() < 1e-10);
                 }
