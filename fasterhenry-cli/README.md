@@ -71,6 +71,12 @@ Options:
       --excitation <PHASORS>
           The port currents `--currents` solves for: one peak phasor per port, in amperes, in port order. An entry is a real literal (`1`, `-1`, `2.5e-3`), rectangular `re+imj` / `re-imj` (`0+1j`, `1-2j`) or pure imaginary `imj` (`1j`); `1,-1` is differential and `1,1` common mode. Default: 1 A into port 1, the other ports open
 
+      --touchstone <OUT_SNP>
+          Write the sweep as a Touchstone S-parameter file (`.sNp`, N = the port count), real/imaginary pairs in increasing frequency order. A sweep that repeats a frequency is refused
+
+      --touchstone-z0 <OHMS>
+          The reference impedance of `--touchstone`, in ohms: one value for all ports, or a comma-separated list with one per port, in port order. Default: 50
+
       --solver <SOLVER>
           Which solve path to use. `auto` keeps the dense path up to `fasterhenry::DENSE_PATH_MAX_FILAMENTS` filaments and switches to the matrix-free precorrected-FFT + GMRES path above it; `dense` and `iterative` force one. A deck that truncates coupling (`.couples`) is dense-only
 
@@ -252,13 +258,22 @@ Three further outputs are optional:
   or quadrature excitation. The phasor applied is echoed in the `currents`
   block. Needs `--currents`.
 
+- `--touchstone out.s2p [--touchstone-z0 OHMS]` — the sweep as a
+  Touchstone S-parameter file (`.sNp`, N = the port count; name it so,
+  readers take the port count from the extension). The reference impedance
+  is 50 ohms, another single value, or a comma-separated list with one per
+  port in port order (`50,75`). Differing per-port references use the
+  Version 1.1 option line, which fewer readers accept than 1.0. Data lines
+  are in increasing frequency order whatever the sweep's order; a repeated
+  frequency is refused. `--touchstone-z0` needs `--touchstone`.
+
 No output may name the input file, and no two outputs may name the same
 file — counting relative and `./`/`../` spellings, symlinks and (on unix)
 hard links as the same file. Such a run is refused before anything is
 written, with both paths in the message. An unrelated existing file at an
 output path is replaced.
 
-All three formats are specified in
+These output formats are specified in
 [`docs/output-formats.md`](https://github.com/2AMLogic/fasterhenry/blob/main/docs/output-formats.md).
 
 ## Conductivity model

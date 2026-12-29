@@ -20,6 +20,10 @@ enforces this over every published document.
 
 ### Added
 
+- `--touchstone OUT_SNP [--touchstone-z0 OHMS]` writes the sweep as a
+  Touchstone (`.sNp`) S-parameter file, with one reference impedance or one
+  per port (issue #560).
+  [Format](https://github.com/2AMLogic/fasterhenry/blob/main/docs/output-formats.md).
 - `--spice-broadband OUT_CIR --spice-band FMIN FMAX [--spice-tol REL]`
   writes a SPICE subcircuit valid over a band, from the modal reduction of
   the dense path (issue #525), keeping only the modes the error needs. The

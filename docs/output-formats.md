@@ -30,6 +30,59 @@ parts then all imaginary parts. Verified readers: `scipy.io.loadmat`
 MAT v4 has no 3-D matrices, hence one `Zc_k` per frequency rather than a
 page stack; a small loader loop is the whole difference.
 
+## `--touchstone out.sNp [--touchstone-z0 OHMS]` — S-parameters
+
+The sweep as a Touchstone file, written from the IBIS Touchstone 2.1
+specification's rules for Version 1.0 / 1.1 files. It works on both solve
+paths. Name the file `.s1p`, `.s2p`, … for the problem's port count:
+readers take the port count from the extension, and `fasterhenry` writes to
+whatever path it is given.
+
+**Conversion.** With the per-port reference impedances `Z0_i`,
+`F = diag(√Z0_i)` and `Ẑ = F⁻¹ Z F⁻¹`, each frequency holds
+`S = (Ẑ − I)(Ẑ + I)⁻¹`. A singular or non-finite `S` is an error and no
+Touchstone file is written (other requested outputs, which are written
+first, remain).
+
+**`--touchstone-z0 <OHMS>`** is one positive finite real value for all
+ports, or a comma-separated list with exactly one per port, in **port
+order** (as for `--excitation`). The default is `50`. It needs
+`--touchstone`. A bad value or a list of the wrong length is refused before
+any output is created.
+
+**File.**
+
+```
+! fasterhenry 0.2.1
+! S-parameters as real/imaginary pairs; frequency in Hz, reference impedance in ohms
+! Port[1] = barA
+! Port[2] = barB
+# Hz S RI R 50
+<f> <S11re> <S11im> <S21re> <S21im> <S12re> <S12im> <S22re> <S22im>
+```
+
+* The `!` comments give the version, the port labels in port order and the
+  units. Any character of a label outside printable ASCII, line breaks
+  included, is written as `_`.
+* The option line is `# Hz S RI R <z0>` when all references are equal
+  (Version 1.0), and `# Hz S RI R <z0_1> … <z0_N>` when they differ
+  (Version 1.1). **Fewer readers accept the Version 1.1 form**; use one
+  reference for all ports if yours does not.
+* One port: `f S11`. Two ports: one line, `f S11 S21 S12 S22` (the format's
+  column-wise exception). Three or more: row by row, each matrix row
+  starting a new line, at most 4 pairs per line, the frequency on the first
+  line of its block only.
+* Numbers are written so that they read back as the same `f64`.
+
+**Frequencies** are written in strictly increasing order. A sweep given in
+another order (a JSON document's `frequencies_hz`) is sorted, in this file
+only. A sweep that repeats a frequency is refused before anything is
+written. DC (`0` Hz) is allowed.
+
+A reference far from the impedance levels of the problem (a milliohm bar
+against 50 ohms at DC) puts `S` close to `±1`, so recovering `Z` from `S`
+loses digits in proportion.
+
 ## `--spice out.cir [--spice-freq HZ]` — SPICE subcircuit
 
 A lumped stamp of `Z = R + jωL` at one frequency (default: the sweep's
@@ -267,7 +320,7 @@ For the 68 nm × 45 nm Cu line of `input-format.md`, solved at 85 °C:
 | `.effective_resistivity_ohm_m` | Ω·m | their sum: the resistivity the segment was solved with |
 | `.effective_sigma_s_per_m` | S/m | its reciprocal: the σ the segment was solved with |
 
-## Validation of both formats
+## Validation of the MAT and SPICE formats
 
 `tests/roundtrip.rs` checks the MAT byte layout structurally; CI loads a
 generated file with `scipy.io.loadmat` and compares against the JSON
