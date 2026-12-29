@@ -24,6 +24,16 @@ the exact command, then the test's own output.
 
 Exits non-zero when the test fails, when its startup line does not report more
 than one available thread, or when it does not print six tables.
+
+With the argument --scaling, the job instead runs the dense-versus-iterative
+report of docs/benchmarks.md, "Scaling", on one Rayon worker, three times over,
+and writes solve-scaling.log under the same header. The bench's size caps are
+unset, so its own defaults apply. To run both at one commit, one instance each:
+
+  python3 infra/aws/repo-script-submit.py --source-dir <checkout> --commit <sha> \
+      --script tools/solve-stage-profile-job.sh --shard "" --shard "--scaling" \
+      --shard-output 0:solve-stage-profile.log --shard-output 1:solve-scaling.log \
+      --issue <n> --timeout 5400 --wait-for-capacity 600
 EOF
 }
 
@@ -34,7 +44,12 @@ case "${1-}" in
         ;;
 esac
 
+MODE=profile
 LOG=solve-stage-profile.log
+if [ "${1-}" = --scaling ]; then
+    MODE=scaling
+    LOG=solve-scaling.log
+fi
 : > "$LOG"
 
 say() {
@@ -94,6 +109,23 @@ unset RUSTUP_TOOLCHAIN
 say "rustup=$(rustup show active-toolchain 2>&1 | tr '\n' ' ')"
 say "rustc=$(rustc --version)"
 say "cargo=$(cargo --version)"
+
+if [ "$MODE" = scaling ]; then
+    RUN=(cargo bench --locked -p fasterhenry --bench scaling -- __report_only__)
+    say "command=RAYON_NUM_THREADS=1 ${RUN[*]}"
+    stamp "build start"
+    cargo bench --locked -p fasterhenry --bench scaling --no-run 2>&1 | tee -a "$LOG"
+    stamp "build done"
+    sleep 60
+    for repeat in 1 2 3; do
+        stamp "run $repeat start"
+        env -u FASTERHENRY_BENCH_MAX_FILAMENTS -u FASTERHENRY_BENCH_DENSE_MAX_FILAMENTS \
+            RAYON_NUM_THREADS=1 "${RUN[@]}" 2>&1 | tee -a "$LOG"
+        stamp "run $repeat done"
+    done
+    say "job_minutes=$((SECONDS / 60))"
+    exit 0
+fi
 
 RUN=(cargo test --locked --release -p fasterhenry --lib -- --ignored --nocapture solve_stage_profile)
 say "command=${RUN[*]}"
