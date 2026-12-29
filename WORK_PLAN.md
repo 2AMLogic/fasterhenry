@@ -16,7 +16,7 @@ it is waiting on, see the "Blocked and waiting" table in
 direction behind this queue, and it is where operator-owned items are explained.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-29T06:21:13Z (snapshot; compare against live labels)_
+_Generated: 2026-12-29T13:51:00Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -39,7 +39,7 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#565**: Accelerate pFFT operator products via paired real/imaginary 3-D convolutions, reusable FFT workspaces, and cache-tiled plane transposes
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -51,13 +51,13 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#566**: Accelerate pFFT near-field grid precorrection via 3-stage separable rank-1 SIMD tensor contraction
+_None._
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#568**: perf: separable rank-1 SIMD contraction for pFFT near-field precorrection
+_None._
 
 ## Approved (Awaiting Merge)
 
@@ -69,13 +69,13 @@ _None._
 
 Issues carrying `loom:curated`.
 
-- **#565**: Accelerate pFFT operator products via paired real/imaginary 3-D convolutions, reusable FFT workspaces, and cache-tiled plane transposes *(curated)*
-- **#566**: Accelerate pFFT near-field grid precorrection via 3-stage separable rank-1 SIMD tensor contraction *(curated)*
+_None._
 
 ## Proposed (Architect / Hermit)
 
 - **#564**: Remove ten unimported WASI handlers from the Workbench worker *(hermit)*
 - **#567**: Use one substitution map for static site fragments *(hermit)*
+- **#570**: Share one Markdown pipe-table reader across the static site *(hermit)*
 
 ## Epics
 
@@ -88,12 +88,12 @@ Issues carrying `loom:curated`.
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
 | Important | 1 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 1 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 0 |
 | Held, no other bucket | 5 |
-| PRs awaiting review | 1 |
+| PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 2 |
-| Architect / Hermit proposals | 2 |
+| Curated | 0 |
+| Architect / Hermit proposals | 3 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->

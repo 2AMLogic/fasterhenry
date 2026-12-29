@@ -13,10 +13,14 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ### 2026-12-29
 
+- **PR #571**: Accelerate pFFT products with paired convolutions and a reusable workspace (#565)
+- **PR #568**: perf: separable rank-1 SIMD contraction for pFFT near-field precorrection
 - **PR #563**: perf(pfft): much cheaper grid projection (#559)
 - **PR #561**: Add Touchstone (.sNp) S-parameter export to fasterhenry-cli
 - **PR #432**: refactor: find an equipotential's node by scanning its own live cells
 - **PR #562**: chore(loom): resync installed Loom to v0.20.200
+- **Issue #565** (closed): Accelerate pFFT operator products via paired real/imaginary 3-D convolutions, reusable FFT workspaces, and cache-tiled plane transposes
+- **Issue #566** (closed): Accelerate pFFT near-field grid precorrection via 3-stage separable rank-1 SIMD tensor contraction
 - **Issue #559** (closed): Accelerate pFFT grid projection by separating axis-aligned integrals and eliminating per-filament sort allocations
 - **Issue #560** (closed): Add Touchstone (.sNp) frequency-sweep export (--touchstone / --touchstone-z0) to fasterhenry-cli
 - **Issue #428** (closed): Reuse built plane nodes for named equipotential lookups
