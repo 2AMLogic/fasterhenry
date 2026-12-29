@@ -152,17 +152,15 @@ one path to the other.
   is charged for the problem's size and not for its aspect ratio (module
   docs in `benches/scaling.rs` explain why the serpentine of
   `benches/support.rs` is the wrong fixture for this).
-- **Timed**: `assemble` + `sweep(&[1 MHz])`, end to end — the dense path's
-  cost is dominated by the `O(n²)` assembly, the iterative path's by the
-  GMRES solve, so timing the solve stage alone would flatter the dense
-  path by exactly the term that makes it unaffordable.
+- **Timed**: `assemble` + `sweep(&[1 MHz])`, end to end, so that set-up
+  (the dense `O(n²)` assembly, the pFFT operator's construction) is counted
+  with the solve. The report times the total only, not the stages.
 - **Memory**: *model* is what each path must hold by construction (`8n²`
   for `L` plus `16m²` twice for the complex `m × m` internal-loop block it
-  factorizes, against `PfftStats::memory_bytes` plus GMRES's `restart + 1`
-  Krylov vectors and four padded complex grids in this historical table).
-  The scaling bench and smoke test now use the sweep's per-solve estimate,
-  which includes Krylov and branch work vectors and a fresh pFFT workspace
-  sized for the current Rayon pool.
+  factorizes, against `PfftStats::memory_bytes` plus
+  `IterativeSystem::solve_workspace_bytes`: the sweep's estimate for one
+  solve, which covers the Krylov and branch work vectors and a fresh pFFT
+  workspace sized for the current Rayon pool, here one worker).
   *peak* is the process high-water mark (`VmHWM`) around each measurement.
 
 | filaments | loops | dense s | dense model | dense peak | iterative s | iterative model | iterative peak | GMRES its |
@@ -196,28 +194,28 @@ Reading it honestly:
 - **These data do not bracket a wall-clock crossover.** The iterative path's
   median is the lower one at every size measured. At 960 filaments the margin
   is within the repeat spread (0.42–0.54 s against 0.53–0.54 s), so the two
-  paths are level there, and any crossover lies at or below about that size.
+  paths are level there. No smaller size was measured.
   From 2 400 filaments up the iterative path is ahead in every run: 3.1× at
   2 400, 8.5× at 4 760 and 29× at 9 800 (medians).
 - **Time grows superquadratically on the dense arm and about linearly on
   the iterative one.** Doubling the dense problem (2 400 → 4 760 → 9 800)
   multiplies its time by 5.5 then 7.3. Tripling the iterative problem
   (9 800 → 29 928 → 99 224) multiplies its time by 3.1 then 3.3 — near
-  linear, with the `n log n` of the transforms and a grid that grows with
-  the footprint accounting for the excess.
+  linear.
 - **GMRES converges in 5 iterations at every size.** Convergence is
-  mesh-independent here, so the iterative arm's growth is the cost of a
-  product, not a worsening conditioning.
-- **Memory is the harder wall.** `8n²` bytes of `L` is 256 GB at 100 k
-  filaments before the `16m²` factorization is counted; the operator and
-  the Krylov basis are linear.
+  mesh-independent here, so the iterative arm's growth does not come from a
+  rising iteration count.
+- **Memory is the harder wall.** At 99 224 filaments and 74 418 loops the
+  dense model `8n² + 32m²` is 256 GB, of which `L` (`8n²`) alone is 79 GB;
+  the operator and the Krylov basis are linear.
 
-### The threshold, and why it is above the crossover
+### The threshold, and why speed does not set it
 
 `fasterhenry::DENSE_PATH_MAX_FILAMENTS` is **10 000**: at or below it
 `SolverChoice::Auto` (the library default, and `--solver auto`) keeps
 `MeshSystem`; above it, `IterativeSystem`. That is deliberately well *above*
-the size where the two paths' wall clocks meet, and the table shows the price —
+sizes at which the iterative path is already faster, and the table shows the
+price —
 a default run at 9 800 filaments takes the 137 s column, not the 4.71 s one
 (one thread). The reasons to pay it:
 
@@ -259,11 +257,14 @@ is a fixed sequence of transforms. Both are asserted in
 ### Reproducing, and the regression guard
 
 ```sh
-# The table above (one run per size, no criterion sampling):
-cargo bench -p fasterhenry --bench scaling -- __report_only__
+# The table above: one rayon worker, three runs, then the median of each cell
+# (no criterion sampling; leave the size-cap variables below unset):
+for run in 1 2 3; do
+    RAYON_NUM_THREADS=1 cargo bench -p fasterhenry --bench scaling -- __report_only__
+done
 # With criterion's sampled groups as well (hours at the upper sizes):
 cargo bench -p fasterhenry --bench scaling
-# Smaller machine, or just the crossover region:
+# Smaller machine: stop at 10 000 filaments:
 FASTERHENRY_BENCH_MAX_FILAMENTS=10000 cargo bench -p fasterhenry --bench scaling
 ```
 
@@ -306,8 +307,8 @@ now the largest is not known.
 - The batch image bakes no Rust toolchain, so the job installed rustup and
   took `stable`, as `rust-toolchain.toml` names it.
 - `08be392786d4` is `main` at `5148ee496104` plus one test-only change to the
-  profiler. It precedes #543, which builds the spread table in place, so only
-  the "projection/spread tables" row can differ on today's `main`.
+  profiler. It precedes #543, which builds the spread table in place, as well
+  as the changes named above.
 
 ```sh
 cargo test --locked --release -p fasterhenry --lib -- --ignored --nocapture solve_stage_profile
@@ -492,35 +493,38 @@ Wall 11.43 s (11.33–11.47); 5 GMRES iterations; 15 operator products (1 set-up
 
 Shown: repeat 2 of 3, the repeat with the median wall time. Wall by repeat, in run order: 11.33, 11.43, 11.47 s.
 
-#### What dominates, and what to change first
+#### What dominated on 2026-12-26, and what it suggested changing
 
-**The dominant stages do not change with the thread count.** Grid projection
-leads at all three sizes on one thread (60.0, 59.6 and 59.8 % of wall time)
+Everything in this subsection describes the stale tables above, not today's
+code.
+
+**The dominant stages did not change with the thread count.** Grid projection
+led at all three sizes on one thread (60.0, 59.6 and 59.8 % of wall time)
 and on 16 (47.7, 46.1 and 46.7 %), followed by near-field precorrection
 (29.6, 29.2 and 29.2 % on one thread; 29.6, 29.3 and 30.2 % on 16). Together
-these two operator set-up stages take 88.8–89.6 % of a one-frequency run on
+these two operator set-up stages took 88.8–89.6 % of a one-frequency run on
 one thread and 75.4–77.3 % on 16.
 
 All 16 threads cut the wall time by 7.3–7.4× at every size (26.89 to 3.63 s,
-55.20 to 7.54 s and 83.06 to 11.43 s). The stages do not speed up alike: grid
+55.20 to 7.54 s and 83.06 to 11.43 s). The stages did not speed up alike: grid
 projection 9.3–9.5×, near-field precorrection 7.0–7.4× and FFT convolution
 3.4–3.6×. The four operator product rows cost 0.16, 0.36 and 0.54 s per
 product on one thread and 0.04, 0.09 and 0.14 s on 16, with FFT convolution
 taking 85–86 % of that on one thread and 93 % on 16.
 
-The first change these numbers support is still **a cheaper grid projection**
-(`pfft/grid.rs`, `project`): it is the largest row at every size on both
-thread counts. From reading the code, not from a measurement inside the
-stage: each filament pushes one entry per quadrature node and stencil point
-(216 points at the default order) into a vector, then sorts and merges it.
-Accumulating into a small dense box per filament would avoid the sort;
-profile within the stage before relying on that.
+The first change these numbers supported was **a cheaper grid projection**
+(`pfft/grid.rs`, `project`): it was the largest row at every size on both
+thread counts. From reading the code of that date, not from a measurement
+inside the stage: each filament pushed one entry per quadrature node and stencil point
+(216 points at the default order) into a vector, then sorted and merged it.
+#559, below, has since replaced that.
 
-The pair adds a second direction. A sweep over many frequencies pays the
-set-up once, so there the operator product rows are what grow, and they are
-the part that speeds up least on 16 threads: 3.7–3.9× for the four rows
-together. A cheaper FFT convolution is the next thing to investigate after
-projection.
+The pair added a second direction. A sweep over many frequencies pays the
+set-up once, so there the operator product rows are what grow, and they were
+the part that sped up least on 16 threads: 3.7–3.9× for the four rows
+together. That made a cheaper FFT convolution the next thing to investigate;
+#565, below, has since changed the complex product. Which stage to take next
+waits on a new profile (#573).
 
 #### Projection after #559 (merged 2026-12-29)
 

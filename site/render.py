@@ -247,7 +247,8 @@ def benchmarks_body(md):
         if hd[0] == "filaments":
             o.append(table_html(hd, rows))
     o.append('</details>')
-    o.append(f'<p>Reproduce: <code>cargo bench -p fasterhenry --bench scaling -- __report_only__</code>. '
+    o.append(f'<p>Reproduce: run <code>RAYON_NUM_THREADS=1 cargo bench -p fasterhenry --bench scaling -- __report_only__</code> '
+             f'three times and take the median of each cell. '
              f'CI does not run this suite; it gates the headline with <code>iterative_path_holds_its_scaling_headline</code> in '
              f'<a href="{BLOB}/fasterhenry/tests/perf_smoke.rs"><code>perf_smoke.rs</code></a>.</p>')
 

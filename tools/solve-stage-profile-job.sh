@@ -31,7 +31,7 @@ and writes solve-scaling.log under the same header. The bench's size caps are
 unset, so its own defaults apply. To run both at one commit, one instance each:
 
   python3 infra/aws/repo-script-submit.py --source-dir <checkout> --commit <sha> \
-      --script tools/solve-stage-profile-job.sh --shard "" --shard "--scaling" \
+      --script tools/solve-stage-profile-job.sh --shard "" --shard=--scaling \
       --shard-output 0:solve-stage-profile.log --shard-output 1:solve-scaling.log \
       --issue <n> --timeout 5400 --wait-for-capacity 600
 EOF
