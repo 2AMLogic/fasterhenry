@@ -322,6 +322,19 @@ jobs:
             | tee target/spiral-validation.log
           ./tools/assert-gate-ran.sh target/spiral-validation.log \
             "SPIRAL GATE PASSED" 1 "spiral_validation PyPEEC gates"
+      - name: coupled-bar PyPEEC impedance and Touchstone comparisons
+        run: |
+          set -euo pipefail
+          export FASTERHENRY_PYPEEC_COUPLED_REFERENCE="$GITHUB_WORKSPACE/target/coupled.json"
+          OPENBLAS_NUM_THREADS=1 /tmp/pypeec-venv/bin/python tools/pypeec_reference.py \
+            --fixture coupled --out "$FASTERHENRY_PYPEEC_COUPLED_REFERENCE"
+          cargo test -p fasterhenry -p fasterhenry-cli \
+            --test coupled_pypeec_validation --test coupled_touchstone_validation -- --nocapture 2>&1 \
+            | tee target/coupled-validation.log
+          ./tools/assert-gate-ran.sh target/coupled-validation.log \
+            "COUPLED Z GATE PASSED" 2 "dense and iterative coupled impedance comparisons"
+          ./tools/assert-gate-ran.sh target/coupled-validation.log \
+            "COUPLED S GATE PASSED" 2 "uniform and mixed reference Touchstone comparisons"
       # The MAT v4 export round-trips through scipy.io.loadmat with values
       # identical to the JSON output (structure check lives in the Rust tests).
       - name: output formats (scipy loadmat vs JSON)

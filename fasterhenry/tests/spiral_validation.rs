@@ -60,7 +60,7 @@ use common::{
     SPIRAL_PITCH_UM, SPIRAL_START_UM, SPIRAL_TURNS, T_UM, UM, W_UM,
 };
 
-const FREQ_HZ: f64 = 1.0e3; // skin depth 66 µm >> 2 µm: uniform current
+const FREQ_HZ: f64 = 1.0e3; // skin depth 2.09 mm >> 2 µm: uniform current
 /// Printed only once the PyPEEC comparison has run and passed; CI counts
 /// it, so a skip (which prints to stderr) cannot look like a pass.
 const PASSED: &str = "SPIRAL GATE PASSED";

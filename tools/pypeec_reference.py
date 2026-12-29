@@ -15,12 +15,13 @@ Usage:
 `--fixture` selects what is built: the `spiral` above (the default), the
 `plane` / `plane-solid` pair behind the ground-plane slot differential, or
 the `contact` / `contact-near` pair behind the graded contact-region
-differential (issue #36).
+differential (issue #36), or the `coupled` two-port impedance sweep.
 
 The fasterhenry test `tests/spiral_validation.rs` reads that JSON and
 asserts agreement within 2 % on L; `tests/plane_validation.rs` reads the
-plane and contact pairs. CI regenerates them (nothing generated is
-committed).
+plane and contact pairs. The coupled fixture records a row-major 2 × 2
+matrix in ohms per frequency for the library and Touchstone gates. CI
+regenerates the references.
 
 Each file also carries a `geometry` object stating the fixture geometry this
 script solved (`fixture_geometry`). The Rust gates assert it against their
@@ -34,6 +35,7 @@ independent consumer of its public solver API.
 from __future__ import annotations
 
 import argparse
+from copy import deepcopy
 import json
 import time
 
@@ -81,8 +83,9 @@ SPIRAL_START_UM = 60.0
 SPIRAL_PITCH_UM = 15.0
 W_UM = 2.0  # trace width
 T_UM = 2.0  # trace thickness
-SIGMA = 5.8e7  # copper, S/m
-FREQ_AC = 1.0e3  # low-frequency solve for L (skin depth 66 µm >> cross-section)
+MATERIAL = "copper"
+SIGMA = 5.8e7  # S/m
+FREQ_AC = 1.0e3  # low-frequency solve for L (skin depth 2.09 mm >> cross-section)
 
 
 # The plane-with-hole fixture: 1.2 x 0.8 x 0.02 mm copper sheet with a
@@ -94,8 +97,10 @@ PLANE_T = 20e-6
 PLANE_HOLE = ([0.5e-3, 0.0], [0.7e-3, 0.64e-3])
 
 
-def voxel_geometry(n, d, c, idx: dict) -> dict:
+def voxel_geometry(n, d, c, idx: dict, connections=None) -> dict:
     """The mesher input for a voxel grid `n` of pitch `d` centred on `c`."""
+    if connections is None:
+        connections = {"conductor": {"domain_group": [["src", "wire", "sink"]], "connected": True}}
     return {
         "mesh_type": "voxel",
         "data_voxelize": {"param": {"n": list(n), "d": list(d), "c": list(c)},
@@ -107,8 +112,7 @@ def voxel_geometry(n, d, c, idx: dict) -> dict:
                           "conflict_rules": []},
         "data_integrity": {
             "check_integrity": True,
-            "domain_connected": {"conductor": {"domain_group": [["src", "wire", "sink"]],
-                                               "connected": True}},
+            "domain_connected": connections,
             "domain_adjacent": {},
         },
     }
@@ -272,11 +276,67 @@ def build_geometry(voxel_um: float) -> dict:
     }
 
 
+# Two unequal bars with opposite port directions. Dimensions and terminal
+# centres are in µm. At every pitch, the first and last voxel centres lie
+# on the terminal planes, keeping the length used for V/I fixed.
+BAR_LENGTH = 128
+BAR_WIDTHS = (8, 12)
+BAR_GAP = 2
+BAR_THICKNESS = 8
+COUPLED_FREQS = (0.0, 250e3, 250e6)
+
+
+def coupled_terminals():
+    y1 = BAR_WIDTHS[0] / 2
+    y2 = BAR_WIDTHS[0] + BAR_GAP + BAR_WIDTHS[1] / 2
+    z = BAR_THICKNESS / 2
+    return [
+        {"positive": [0.0, y1, z], "negative": [BAR_LENGTH, y1, z]},
+        {"positive": [BAR_LENGTH, y2, z], "negative": [0.0, y2, z]},
+    ]
+
+
+def build_coupled_geometry(pitch_um):
+    def cells(length):
+        n = round(length / pitch_um)
+        if n < 1 or not np.isclose(n * pitch_um, length, rtol=0, atol=1e-10):
+            raise ValueError(f"{pitch_um} µm voxels must tile {length} µm exactly")
+        return n
+
+    nx = cells(BAR_LENGTH) + 1
+    nz = cells(BAR_THICKNESS)
+    widths = [cells(w) for w in BAR_WIDTHS]
+    gap = cells(BAR_GAP)
+    ny = sum(widths) + gap
+    domains = {}
+    groups = []
+    for port, (width, terminal) in enumerate(zip(widths, coupled_terminals())):
+        pos, wire, neg = (f"{name}{port}" for name in ("pos", "bar", "neg"))
+        groups.append([pos, wire, neg])
+        domains.update({pos: [], wire: [], neg: []})
+        y0 = round(terminal["positive"][1] / pitch_um - width / 2)
+        slices = [wire] * nx
+        slices[round(terminal["positive"][0] / pitch_um)] = pos
+        slices[round(terminal["negative"][0] / pitch_um)] = neg
+        for k in range(nz):
+            for j in range(y0, y0 + width):
+                for i, tag in enumerate(slices):
+                    domains[tag].append(i + nx * (j + ny * k))
+
+    pitch = pitch_um * 1e-6
+    centre = (BAR_LENGTH * 0.5e-6, ny * pitch / 2, nz * pitch / 2)
+    connections = {
+        "separate_bars": {"domain_group": groups, "connected": False},
+        **{f"bar{i}": {"domain_group": [[tag] for tag in group], "connected": True}
+           for i, group in enumerate(groups)},
+    }
+    return voxel_geometry([nx, ny, nz], [pitch] * 3, centre, domains, connections)
+
+
 def fixture_geometry(fixture: str) -> dict:
     """The geometry this run actually solved, as data.
 
-    `fasterhenry/tests/spiral_validation.rs` and
-    `fasterhenry/tests/plane_validation.rs` read this back and assert it
+    The spiral, plane and coupled Rust gates read this back and assert it
     equals the Rust constants they build their own mesh from, before
     comparing a single impedance. Without it a pitch, landing, thickness or
     conductivity edit on either side of the language boundary leaves a
@@ -291,6 +351,16 @@ def fixture_geometry(fixture: str) -> dict:
             "width_um": W_UM,
             "thickness_um": T_UM,
             "sigma_s_per_m": SIGMA,
+        }
+    if fixture == "coupled":
+        return {
+            "length_um": BAR_LENGTH,
+            "widths_um": BAR_WIDTHS,
+            "material": MATERIAL,
+            "gap_um": BAR_GAP,
+            "thickness_um": BAR_THICKNESS,
+            "sigma_s_per_m": SIGMA,
+            "terminals_um": coupled_terminals(),
         }
     sheet = {
         "lo_m": list(PLANE_LO),
@@ -393,54 +463,96 @@ TOLERANCE = {
 }
 
 
-def problem(rho):
-    material_val = {"copper": {"rho_re": rho, "rho_im": 0.0}}
-    source_val = {
-        "src": {"I_re": 1.0, "I_im": 0.0, "Y_re": 0.0, "Y_im": 0.0},
-        "sink": {"V_re": 0.0, "V_im": 0.0, "Z_re": 0.0, "Z_im": 0.0},
-    }
+def problem(domains, ports, sweeps):
+    """Copper mesh with (tag, frequency, driven port, initial solution) sweeps."""
+    material = {MATERIAL: {"rho_re": 1.0 / SIGMA, "rho_im": 0.0}}
+    source_def = {}
+    for pos, neg in ports:
+        source_def[pos] = {"domain_list": [pos], "source_type": "current", "var_type": "lumped"}
+        source_def[neg] = {"domain_list": [neg], "source_type": "voltage", "var_type": "lumped"}
+    sweep_solver = {}
+    for tag, freq, drive, init in sweeps:
+        sources = {}
+        for p, (pos, neg) in enumerate(ports):
+            sources[pos] = {"I_re": float(p == drive), "I_im": 0.0, "Y_re": 0.0, "Y_im": 0.0}
+            sources[neg] = {"V_re": 0.0, "V_im": 0.0, "Z_re": 0.0, "Z_im": 0.0}
+        sweep_solver[tag] = {
+            "init": init,
+            "param": {"freq": freq, "material_val": material, "source_val": sources},
+        }
     return {
-        "material_def": {
-            "copper": {
-                "domain_list": ["src", "wire", "sink"],
-                "material_type": "electric",
-                "orientation_type": "isotropic",
-                "var_type": "lumped",
-            },
-        },
-        "source_def": {
-            "src": {
-                "domain_list": ["src"],
-                "source_type": "current",
-                "var_type": "lumped",
-            },
-            "sink": {
-                "domain_list": ["sink"],
-                "source_type": "voltage",
-                "var_type": "lumped",
-            },
-        },
-        "material_val": material_val,
-        "source_val": source_val,
-        "sweep_solver": {
-            "sim_dc": {
-                "init": None,
-                "param": {"freq": 0.0, "material_val": material_val, "source_val": source_val},
-            },
-            "sim_ac": {
-                "init": "sim_dc",
-                "param": {"freq": FREQ_AC, "material_val": material_val, "source_val": source_val},
-            },
-        },
+        "material_def": {MATERIAL: {
+            "domain_list": domains, "material_type": "electric",
+            "orientation_type": "isotropic", "var_type": "lumped",
+        }},
+        "source_def": source_def,
+        "sweep_solver": sweep_solver,
     }
 
 
-def impedance(data_solution, tag: str) -> complex:
-    sweep = data_solution["data_sweep"][tag]
+def terminal_values(solution, tag):
+    sweep = solution["data_sweep"][tag]
     if not sweep["solution_ok"]:
         raise RuntimeError(f"pypeec sweep {tag} did not converge: {sweep['solver_status']}")
-    values = sweep["source_values"]["src"]
-    return complex(values["V"]) / complex(values["I"])
+    return sweep["source_values"]
+
+
+def coupled_sweep(data_voxel):
+    # Both isolated conductors need a potential reference. Each negative pad
+    # is grounded; its positive pad has either a unit current source or zero
+    # current with zero shunt admittance (an open port).
+    ports = [(f"pos{p}", f"neg{p}") for p in range(2)]
+    domains = [f"{tag}{p}" for p in range(2) for tag in ("pos", "bar", "neg")]
+    sweeps = [
+        (f"{k}_{drive}", freq, drive, None)
+        for k, freq in enumerate(COUPLED_FREQS)
+        for drive in range(2)
+    ]
+    model = problem(domains, ports, sweeps)
+    options = deepcopy(TOLERANCE)
+    # Each excitation is independent. Limit native threads per worker so
+    # small SuperLU panels do not fan out to a full BLAS pool.
+    options["parallel_sweep"] = {"n_jobs": 2, "n_threads": 1}
+    options["dense_options"]["fft_options"]["scipy_worker"] = 1
+    # The low-AC real mutual term is many orders of magnitude smaller than
+    # the driven voltage. Require GMRES convergence and check its residual.
+    options["solver_options"]["power_options"]["stop"] = False
+    options["solver_options"]["status_options"].update(ignore_res=False, rel_tol=1e-10, abs_tol=1e-14)
+    options["solver_options"]["direct_options"].update(rel_tol=1e-12, abs_tol=1e-15)
+    solution = solver.run(data_voxel, model, options)
+    matrices = []
+    for k, freq in enumerate(COUPLED_FREQS):
+        z = np.empty((2, 2), dtype=complex)
+        for drive in range(2):
+            values = terminal_values(solution, f"{k}_{drive}")
+            for p, (positive, negative) in enumerate(ports):
+                pos, neg = values[positive], values[negative]
+                amps = float(p == drive)
+                if not (abs(pos["I"] - amps) < 1e-8 and abs(neg["I"] + amps) < 1e-8):
+                    raise RuntimeError(f"incorrect port {p} current at {freq} Hz, excitation {drive}")
+                z[p, drive] = pos["V"] - neg["V"]
+        matrices.append([[{"re": v.real, "im": v.imag} for v in row] for row in z])
+    return {"frequencies_hz": COUPLED_FREQS, "impedance_ohm": matrices}
+
+
+def single_port_sweep(data_voxel):
+    model = problem(["src", "wire", "sink"], [("src", "sink")],
+                    [("sim_dc", 0.0, 0, None), ("sim_ac", FREQ_AC, 0, "sim_dc")])
+    solution = solver.run(data_voxel, model, TOLERANCE)
+    dc = terminal_values(solution, "sim_dc")["src"]
+    ac = terminal_values(solution, "sim_ac")["src"]
+    z_dc = complex(dc["V"]) / complex(dc["I"])
+    z_ac = complex(ac["V"]) / complex(ac["I"])
+    inductance = z_ac.imag / (2.0 * np.pi * FREQ_AC)
+
+    print(f"PyPEEC: R = {z_dc.real:.6e} ohm, L = {inductance:.6e} H ({inductance * 1e9:.4f} nH)")
+    return {
+        "freq_ac_hz": FREQ_AC,
+        "z_dc_ohm": {"re": z_dc.real, "im": z_dc.imag},
+        "z_ac_ohm": {"re": z_ac.real, "im": z_ac.imag},
+        "r_ohm": z_dc.real,
+        "l_h": inductance,
+    }
 
 
 def main() -> None:
@@ -449,13 +561,14 @@ def main() -> None:
     parser.add_argument("--voxel-um", type=float, default=1.0)
     parser.add_argument(
         "--fixture",
-        choices=["spiral", "plane", "plane-solid", "contact", "contact-near"],
+        choices=["spiral", "plane", "plane-solid", "contact", "contact-near", "coupled"],
         default="spiral",
     )
     args = parser.parse_args()
 
     started = time.time()
     builders = {
+        "coupled": lambda: build_coupled_geometry(args.voxel_um),
         "plane": lambda: build_plane_geometry(args.voxel_um * 1e-6, True),
         "plane-solid": lambda: build_plane_geometry(args.voxel_um * 1e-6, False),
         "contact": lambda: build_contact_geometry(args.voxel_um * 1e-6, False),
@@ -467,27 +580,19 @@ def main() -> None:
     n_voxel = sum(len(v) for v in geometry["data_voxelize"]["domain_index"].values())
     print(f"voxels: {n_voxel} conductor voxels in grid {geometry['data_voxelize']['param']['n']}")
 
-    data_solution = solver.run(data_voxel, problem(1.0 / SIGMA), TOLERANCE)
-    z_dc = impedance(data_solution, "sim_dc")
-    z_ac = impedance(data_solution, "sim_ac")
-    inductance = z_ac.imag / (2.0 * np.pi * FREQ_AC)
-
+    sweep = coupled_sweep(data_voxel) if args.fixture == "coupled" else single_port_sweep(data_voxel)
     result = {
         "pypeec_version": getattr(pypeec, "__version__", "unknown"),
         "fixture": args.fixture,
         "geometry": fixture_geometry(args.fixture),
         "voxel_size_um": args.voxel_um,
         "conductor_voxels": n_voxel,
-        "freq_ac_hz": FREQ_AC,
-        "z_dc_ohm": {"re": z_dc.real, "im": z_dc.imag},
-        "z_ac_ohm": {"re": z_ac.real, "im": z_ac.imag},
-        "r_ohm": z_dc.real,
-        "l_h": inductance,
+        **sweep,
         "runtime_s": time.time() - started,
     }
+    output = json.dumps(result, indent=2, allow_nan=False)
     with open(args.out, "w", encoding="utf-8") as stream:
-        json.dump(result, stream, indent=2)
-    print(f"PyPEEC: R = {z_dc.real:.6e} ohm, L = {inductance:.6e} H ({inductance * 1e9:.4f} nH)")
+        stream.write(output)
     print(f"wrote {args.out}")
 
 
