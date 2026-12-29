@@ -13,6 +13,9 @@ use fasterhenry_cli::outputs::{validate_destinations, Destination};
 use fasterhenry_cli::spice::{
     broadband_summary, subckt_name_from_path, write_broadband_subckt, write_spice_subckt,
 };
+use fasterhenry_cli::touchstone::{
+    frequency_order, parse_references, port_references, write_touchstone, DEFAULT_REFERENCE_OHM,
+};
 use fasterhenry_cli::{
     broadband_circuit, check_excitation, read_inputs_reporting_with, run_reporting_with,
     run_with_currents_excitation, solver_for,
@@ -38,6 +41,8 @@ fn main() -> anyhow::Result<()> {
         spice_tol,
         currents,
         excitation,
+        touchstone,
+        touchstone_z0,
         solver,
         fasthenry_compat,
     } = invocation.into_args();
@@ -55,6 +60,7 @@ fn main() -> anyhow::Result<()> {
         ("--spice", spice.as_deref()),
         ("--spice-broadband", spice_broadband.as_deref()),
         ("--currents", currents.as_deref()),
+        ("--touchstone", touchstone.as_deref()),
     ]
     .into_iter()
     .filter_map(|(role, path)| path.map(|path| Destination { role, path }))
@@ -73,6 +79,17 @@ fn main() -> anyhow::Result<()> {
              are solved for"
         ),
         (None, _) => None,
+    };
+
+    let references = match (&touchstone_z0, &touchstone) {
+        (Some(spec), Some(_)) => {
+            parse_references(spec).map_err(|m| anyhow::anyhow!("--touchstone-z0: {m}"))?
+        }
+        (Some(_), None) => anyhow::bail!(
+            "--touchstone-z0 needs --touchstone <OUT_SNP>: it is the reference impedance of \
+             that file"
+        ),
+        (None, _) => vec![DEFAULT_REFERENCE_OHM],
     };
 
     let options = ParseOptions { fasthenry_compat };
@@ -97,6 +114,25 @@ fn main() -> anyhow::Result<()> {
     {
         eprintln!("solver: iterative (matrix-free precorrected-FFT + GMRES)");
     }
+    // Also before the sweep and any output: what only Touchstone refuses, a
+    // no ports, a reference list of the wrong length or a repeated frequency.
+    let touchstone = match touchstone {
+        Some(path) => {
+            if problem.ports.is_empty() {
+                anyhow::bail!("--touchstone: the problem has no ports");
+            }
+            let references = port_references(&references, problem.ports.len())
+                .map_err(|m| anyhow::anyhow!("--touchstone-z0: {m}"))?;
+            frequency_order(
+                override_frequencies
+                    .as_deref()
+                    .unwrap_or(&problem.frequencies_hz),
+            )
+            .map_err(|m| anyhow::anyhow!("--touchstone: {m}"))?;
+            Some((path, references))
+        }
+        None => None,
+    };
     // Before the sweep and before any output is opened: a system without a
     // broadband circuit is an error that leaves nothing half written.
     let broadband = match (&spice_broadband, &spice_band) {
@@ -203,6 +239,14 @@ fn main() -> anyhow::Result<()> {
     if let Some((path, built)) = &broadband {
         let name = subckt_name_from_path(&input);
         std::fs::write(path, write_broadband_subckt(built, &name))?;
+    }
+    // Last, so that a sweep with no S matrix still leaves its other outputs.
+    // The text is complete before the file is touched.
+    if let Some((path, references)) = &touchstone {
+        let text = write_touchstone(&result, references)
+            .map_err(|m| anyhow::anyhow!("--touchstone: {m}"))?;
+        std::fs::write(path, text)
+            .map_err(|error| anyhow::anyhow!("cannot write {}: {error}", path.display()))?;
     }
     Ok(())
 }

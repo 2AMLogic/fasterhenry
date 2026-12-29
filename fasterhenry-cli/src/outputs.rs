@@ -1,8 +1,8 @@
 //! Output-destination validation: the checks the binary makes before it
 //! reads, solves or writes anything (issue #175).
 //!
-//! `--json`, `--zc-mat` (or the bare form's implicit `./Zc.mat`) and
-//! `--spice` each name a separate artifact. None of them may be the input
+//! `--json`, `--zc-mat` (or the bare form's implicit `./Zc.mat`), `--spice`,
+//! `--touchstone` and the other output flags each name a separate artifact. None of them may be the input
 //! the sweep reads — that would overwrite the source geometry — and no two
 //! of them may be the same file — the later format would silently replace
 //! the earlier one while the run still succeeded.

@@ -138,6 +138,16 @@ pub struct RunArgs {
     /// common mode. Default: 1 A into port 1, the other ports open
     #[arg(long, value_name = "PHASORS", allow_hyphen_values = true)]
     pub excitation: Option<String>,
+    /// Write the sweep as a Touchstone S-parameter file (`.sNp`, N = the
+    /// port count), real/imaginary pairs in increasing frequency order. A
+    /// sweep that repeats a frequency is refused.
+    #[arg(long, value_name = "OUT_SNP")]
+    pub touchstone: Option<PathBuf>,
+    /// The reference impedance of `--touchstone`, in ohms: one value for
+    /// all ports, or a comma-separated list with one per port, in port
+    /// order. Default: 50
+    #[arg(long, value_name = "OHMS", allow_hyphen_values = true)]
+    pub touchstone_z0: Option<String>,
     /// Which solve path to use. `auto` keeps the dense path up to
     /// `fasterhenry::DENSE_PATH_MAX_FILAMENTS` filaments and switches to
     /// the matrix-free precorrected-FFT + GMRES path above it; `dense`

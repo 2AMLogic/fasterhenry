@@ -1439,3 +1439,344 @@ fn a_broadband_export_that_cannot_be_built_is_an_error_and_writes_nothing() {
     assert!(!directory.join("out.json").exists());
     assert!(!directory.join("band.cir").exists());
 }
+
+/// Three parallel bars, one port each: the smallest problem whose
+/// Touchstone rows are written one per line.
+const THREE_BARS: &str = "tests/data/threebar.inp";
+
+/// A parsed Version 1.x Touchstone file.
+struct Touchstone {
+    option_line: String,
+    /// Each frequency with its `n × n` matrix.
+    points: Vec<(f64, nalgebra::DMatrix<num_complex::Complex<f64>>)>,
+}
+
+fn read_touchstone(path: &Path, n: usize) -> Touchstone {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut lines = text.lines().skip_while(|line| line.starts_with('!'));
+    let option_line = lines.next().unwrap().to_string();
+    let numbers: Vec<f64> = lines
+        .flat_map(str::split_whitespace)
+        .map(|token| token.parse().unwrap())
+        .collect();
+    let points = numbers
+        .chunks(1 + 2 * n * n)
+        .map(|chunk| {
+            let entries = chunk[1..]
+                .chunks(2)
+                .map(|pair| num_complex::Complex::new(pair[0], pair[1]));
+            let s = if n == 2 {
+                nalgebra::DMatrix::from_iterator(n, n, entries)
+            } else {
+                nalgebra::DMatrix::from_row_iterator(n, n, entries)
+            };
+            (chunk[0], s)
+        })
+        .collect();
+    Touchstone {
+        option_line,
+        points,
+    }
+}
+
+/// `Z = F (I + S)(I - S)⁻¹ F` of every point of the file matches the JSON
+/// `impedance_ohm` at that frequency, and the frequencies strictly increase.
+fn assert_recovers_impedance(file: &Touchstone, references: &[f64], json: &serde_json::Value) {
+    let n = references.len();
+    let frequencies = json["frequencies_hz"].as_array().unwrap();
+    assert_eq!(file.points.len(), frequencies.len());
+    assert!(file.points.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    let identity = nalgebra::DMatrix::<num_complex::Complex<f64>>::identity(n, n);
+    let f = nalgebra::DMatrix::from_fn(n, n, |i, j| {
+        let value = if i == j { references[i].sqrt() } else { 0.0 };
+        num_complex::Complex::new(value, 0.0)
+    });
+    for (frequency, s) in &file.points {
+        let index = frequencies
+            .iter()
+            .position(|value| value.as_f64() == Some(*frequency))
+            .expect("a frequency of the sweep");
+        let rows = &json["impedance_ohm"][index];
+        let z = nalgebra::DMatrix::from_fn(n, n, |i, j| {
+            let entry = &rows[i][j];
+            let part = |key: &str| entry[key].as_f64().unwrap();
+            num_complex::Complex::new(part("re"), part("im"))
+        });
+        let back = &f * (&identity + s) * (&identity - s).try_inverse().unwrap() * &f;
+        let error = (back - &z).norm() / z.norm();
+        assert!(error < 1e-11, "{frequency:e} Hz: {error:e}");
+    }
+}
+
+/// `--touchstone` on both forms, for one, two and three ports, with the
+/// default, a single and a per-port reference, from an unsorted sweep that
+/// includes DC.
+#[test]
+fn touchstone_recovers_the_impedance_sweep() {
+    let directory = scratch("touchstone-round-trip");
+    for (deck, n) in [
+        (fixture("spiral.inp"), 1),
+        (fixture("twobar.inp"), 2),
+        (
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(THREE_BARS),
+            3,
+        ),
+    ] {
+        // The deck as a document with a DC, out-of-order sweep.
+        let mut problem = fasterhenry_cli::read_inputs(&deck).unwrap();
+        problem.frequencies_hz = vec![1e9, 0.0, 1e6, 1e8];
+        std::fs::write(
+            directory.join("problem.json"),
+            serde_json::to_string(&problem).unwrap(),
+        )
+        .unwrap();
+        let per_port: Vec<f64> = (0..n).map(|port| 50.0 + 25.0 * port as f64).collect();
+        let list = per_port
+            .iter()
+            .map(f64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let each = if n == 1 {
+            "50".to_string()
+        } else {
+            per_port
+                .iter()
+                .map(f64::to_string)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for (z0, references, option_line) in [
+            (None, vec![50.0; n], "# Hz S RI R 50".to_string()),
+            (Some("12.5"), vec![12.5; n], "# Hz S RI R 12.5".to_string()),
+            (
+                Some(list.as_str()),
+                per_port.clone(),
+                format!("# Hz S RI R {each}"),
+            ),
+        ] {
+            for form in [&[][..], &["run"][..]] {
+                let name = format!("out.s{n}p");
+                let mut args = form.to_vec();
+                args.extend_from_slice(&["problem.json", "--touchstone", &name]);
+                if let Some(z0) = z0 {
+                    args.extend_from_slice(&["--touchstone-z0", z0]);
+                }
+                let output = fasterhenry(&directory, &args);
+                assert!(output.status.success(), "{}", stderr(&output));
+                let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                let file = read_touchstone(&directory.join(&name), n);
+                assert_eq!(file.option_line, option_line);
+                assert_eq!(file.points[0].0, 0.0, "DC comes first");
+                assert_recovers_impedance(&file, &references, &json);
+            }
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// A reference far below the port impedance is an open circuit's `S = 1`, not
+/// an overflow.
+#[test]
+fn touchstone_accepts_a_tiny_reference() {
+    let directory = scratch("touchstone-tiny-reference");
+    let deck = fixture("spiral.json");
+    let output = fasterhenry(
+        &directory,
+        &[
+            "run",
+            deck.to_str().unwrap(),
+            "--touchstone",
+            "out.s1p",
+            "--touchstone-z0",
+            "1e-160",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let file = read_touchstone(&directory.join("out.s1p"), 1);
+    assert!(!file.points.is_empty());
+    for (frequency, s) in &file.points {
+        assert!((s[(0, 0)] - 1.0).norm() < 1e-12, "{frequency:e} Hz: {s}");
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn touchstone_refuses_an_unresolved_three_port_mode() {
+    let directory = scratch("touchstone-dependent-ports");
+    // The third port spans both segments. Z annihilates [1, 1, -1], so S
+    // must reflect that mode with coefficient -1 even at these impedances.
+    let deck = ".units m
+.default z=0 y=0 w=1 h=1 sigma=7e-18
+na x=0
+nb x=1
+nc x=2
+e1 na nb
+e2 nb nc
+.external na nb P1
+.external nb nc P2
+.external na nc P3
+.freq fmin=0 fmax=0 ndec=1
+.end";
+    std::fs::write(directory.join("chain.inp"), deck).unwrap();
+    let path = directory.join("chain.s3p");
+    std::fs::write(&path, "previous sweep").unwrap();
+    let export = |reference: &[&str]| {
+        let mut args = vec!["run", "chain.inp", "--touchstone", "chain.s3p"];
+        args.extend_from_slice(reference);
+        fasterhenry(&directory, &args)
+    };
+    for reference in [&[][..], &["--touchstone-z0", "500"]] {
+        let output = export(reference);
+        assert!(!output.status.success());
+        let message = stderr(&output);
+        assert!(
+            message.contains("ill-conditioned") && message.contains("0e0 Hz"),
+            "{message}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous sweep");
+    }
+
+    // A reference near the segment impedance resolves the same mode.
+    let output = export(&["--touchstone-z0", "1e17"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let file = read_touchstone(&path, 3);
+    let s = &file.points[0].1;
+    for i in 0..3 {
+        let v_i = if i == 2 { -1.0 } else { 1.0 };
+        assert!(
+            (s[(i, 0)] + s[(i, 1)] - s[(i, 2)] + v_i).norm() < 1e-12,
+            "{s}"
+        );
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn touchstone_writer_requires_positive_finite_references() {
+    let problem = fasterhenry_cli::read_inputs(&fixture("twobar.inp")).unwrap();
+    let sweep = fasterhenry_cli::run(&problem, Some(vec![0.0])).unwrap();
+    for bad in [0.0, -0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let error =
+            fasterhenry_cli::touchstone::write_touchstone(&sweep, &[50.0, bad]).unwrap_err();
+        assert!(
+            error.contains("port 2") && error.contains("positive finite"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn touchstone_writer_requires_one_port_sized_matrix_per_frequency() {
+    use fasterhenry_cli::touchstone::write_touchstone;
+
+    let problem = fasterhenry_cli::read_inputs(&fixture("twobar.inp")).unwrap();
+    let mut sweep = fasterhenry_cli::run(&problem, Some(vec![0.0, 1e6])).unwrap();
+    let references = [50.0, 50.0];
+    let second = sweep.impedance_ohm.pop().unwrap();
+    let error = write_touchstone(&sweep, &references).unwrap_err();
+    assert!(error.contains("2 frequencies"), "{error}");
+
+    sweep.impedance_ohm.push(second.clone());
+    sweep.impedance_ohm.push(second);
+    let error = write_touchstone(&sweep, &references).unwrap_err();
+    assert!(error.contains("2 frequencies"), "{error}");
+    sweep.impedance_ohm.pop();
+
+    for (rows, cols) in [(1, 1), (3, 3), (2, 1), (1, 2)] {
+        sweep.impedance_ohm[1] = nalgebra::DMatrix::zeros(rows, cols);
+        let error = write_touchstone(&sweep, &references).unwrap_err();
+        assert!(
+            error.contains("1e6 Hz") && error.contains(&format!("{rows}x{cols}")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn touchstone_writer_requires_finite_non_negative_frequencies() {
+    use fasterhenry_cli::touchstone::write_touchstone;
+
+    let problem = fasterhenry_cli::read_inputs(&fixture("twobar.inp")).unwrap();
+    let mut sweep = fasterhenry_cli::run(&problem, Some(vec![1e6, -0.0])).unwrap();
+    let references = [50.0, 50.0];
+    let text = write_touchstone(&sweep, &references).unwrap();
+    assert!(text.lines().any(|line| line.starts_with("0e0 ")));
+
+    for bad in [-100.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        sweep.frequencies_hz[1] = bad;
+        let error = write_touchstone(&sweep, &references).unwrap_err();
+        assert!(
+            error.contains("frequency") && error.contains("finite"),
+            "{error}"
+        );
+    }
+}
+
+/// A refused `--touchstone` request fails before any output is created or
+/// truncated.
+#[test]
+fn touchstone_refusals_leave_every_output_alone() {
+    let directory = scratch("touchstone-refusals");
+    let (deck_path, deck_bytes) = deck_in(&directory, "deck.inp");
+    let deck = deck_path.to_str().unwrap();
+    let mut problem = fasterhenry_cli::read_inputs(&deck_path).unwrap();
+    problem.frequencies_hz = vec![1e6, 1e9, 1e6];
+    std::fs::write(
+        directory.join("repeated.json"),
+        serde_json::to_string(&problem).unwrap(),
+    )
+    .unwrap();
+    problem.ports.clear();
+    std::fs::write(
+        directory.join("noports.json"),
+        serde_json::to_string(&problem).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(directory.join("old.s1p"), "old touchstone").unwrap();
+    std::fs::write(directory.join("old.csv"), "old currents").unwrap();
+
+    let refused = |input: &str, extra: &[&str], needles: &[&str]| {
+        for form in [&[][..], &["run"][..]] {
+            let mut args = form.to_vec();
+            args.extend_from_slice(&[input, "--currents", "old.csv", "--json", "out.json"]);
+            args.extend_from_slice(extra);
+            let output = fasterhenry(&directory, &args);
+            assert_refused(&output, needles);
+            for (name, content) in [("old.s1p", "old touchstone"), ("old.csv", "old currents")] {
+                assert_eq!(
+                    std::fs::read_to_string(directory.join(name)).unwrap(),
+                    content,
+                    "{args:?} changed {name}"
+                );
+            }
+            assert!(!directory.join("out.json").exists(), "{args:?}");
+            assert!(!directory.join("Zc.mat").exists(), "{args:?}");
+        }
+    };
+    for z0 in ["abc", "0", "-50", "nan", "inf", "50,", "50,75"] {
+        refused(
+            deck,
+            &["--touchstone", "old.s1p", "--touchstone-z0", z0],
+            &["--touchstone-z0"],
+        );
+    }
+    refused(deck, &["--touchstone-z0", "50"], &["needs --touchstone"]);
+    refused(
+        "repeated.json",
+        &["--touchstone", "old.s1p"],
+        &["--touchstone", "repeats"],
+    );
+    for extra in [&[][..], &["--touchstone-z0", "50,75"][..]] {
+        let mut args = vec!["--touchstone", "old.s1p"];
+        args.extend_from_slice(extra);
+        refused("noports.json", &args, &["--touchstone", "no ports"]);
+    }
+    refused(deck, &["--touchstone", deck], &["--touchstone", "input"]);
+    refused(
+        deck,
+        &["--touchstone", "old.csv"],
+        &["--currents", "--touchstone", "same file"],
+    );
+    assert_eq!(std::fs::read(&deck_path).unwrap(), deck_bytes);
+    std::fs::remove_dir_all(&directory).unwrap();
+}

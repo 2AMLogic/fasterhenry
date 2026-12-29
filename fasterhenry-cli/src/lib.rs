@@ -18,6 +18,7 @@ pub mod materials;
 pub mod outputs;
 pub mod problem;
 pub mod spice;
+pub mod touchstone;
 
 pub use problem::Problem;
 
