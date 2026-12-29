@@ -16,7 +16,7 @@ it is waiting on, see the "Blocked and waiting" table in
 direction behind this queue, and it is where operator-owned items are explained.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-27T21:22:48Z (snapshot; compare against live labels)_
+_Generated: 2026-12-29T06:21:13Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -39,7 +39,7 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#565**: Accelerate pFFT operator products via paired real/imaginary 3-D convolutions, reusable FFT workspaces, and cache-tiled plane transposes
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -51,17 +51,17 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#428**: Reuse built plane nodes for named equipotential lookups
+- **#566**: Accelerate pFFT near-field grid precorrection via 3-stage separable rank-1 SIMD tensor contraction
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#432**: refactor: find an equipotential's node by scanning its own live cells *(held)*
+- **#568**: perf: separable rank-1 SIMD contraction for pFFT near-field precorrection
 
 ## Approved (Awaiting Merge)
 
-PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
+PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides), and PRs marked `*(draft: not queued)*` are drafts the Champion queue skips.
 
 _None._
 
@@ -69,12 +69,13 @@ _None._
 
 Issues carrying `loom:curated`.
 
-_None._
+- **#565**: Accelerate pFFT operator products via paired real/imaginary 3-D convolutions, reusable FFT workspaces, and cache-tiled plane transposes *(curated)*
+- **#566**: Accelerate pFFT near-field grid precorrection via 3-stage separable rank-1 SIMD tensor contraction *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-- **#549**: Remove the unused init message and wallMs timing plumbing from the workbench worker *(hermit)*
-- **#551**: Share the AC testbench code in both ngspice validation gates *(hermit)*
+- **#564**: Remove ten unimported WASI handlers from the Workbench worker *(hermit)*
+- **#567**: Use one substitution map for static site fragments *(hermit)*
 
 ## Epics
 
@@ -87,12 +88,12 @@ _None._
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
 | Important | 1 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
 | In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 5 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 0 |
+| Curated | 2 |
 | Architect / Hermit proposals | 2 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->

@@ -11,8 +11,29 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Entries
 
+### 2026-12-29
+
+- **PR #563**: perf(pfft): much cheaper grid projection (#559)
+- **PR #561**: Add Touchstone (.sNp) S-parameter export to fasterhenry-cli
+- **PR #432**: refactor: find an equipotential's node by scanning its own live cells
+- **PR #562**: chore(loom): resync installed Loom to v0.20.200
+- **Issue #559** (closed): Accelerate pFFT grid projection by separating axis-aligned integrals and eliminating per-filament sort allocations
+- **Issue #560** (closed): Add Touchstone (.sNp) frequency-sweep export (--touchstone / --touchstone-z0) to fasterhenry-cli
+- **Issue #428** (closed): Reuse built plane nodes for named equipotential lookups
+
+### 2026-12-28
+
+- **PR #558**: chore(loom): resync installed Loom to v0.20.199
+- **PR #557**: chore(loom): resync installed Loom to v0.20.196
+- **PR #556**: ci(tools): share one PyPEEC venv installer across the Linux CI jobs
+- **Issue #555** (closed): Share the PyPEEC venv preparation script across Linux CI jobs
+
 ### 2026-12-27
 
+- **PR #554**: refactor(tools): share the AC testbench between both ngspice gates
+- **PR #553**: Remove the unused init message and wallMs timing plumbing from the workbench worker
+- **Issue #551** (closed): Share the AC testbench code in both ngspice validation gates
+- **Issue #549** (closed): Remove the unused init message and wallMs timing plumbing from the workbench worker
 - **PR #550**: Bump Repo Skills 0.29.29 -> 0.31.2
 
 ### 2026-12-26
