@@ -198,7 +198,9 @@ impl ModeCircuit {
             )
         });
         for (i, &lambda) in self.time_constants.iter().enumerate() {
-            let admittance = Complex::new(1.0, omega * lambda).inv();
+            // `inv` squares the magnitude, which overflows to an admittance
+            // of zero at a huge frequency.
+            let admittance = Complex::new(1.0, omega * lambda).finv();
             for k in 0..self.ports() {
                 let s_k = Complex::new(u[(i, k)], omega * w[(i, k)]) * admittance;
                 for j in 0..self.ports() {
@@ -303,13 +305,18 @@ pub enum BroadbandError {
 impl ModalReduction<'_> {
     /// The whole reduction as a circuit, every mode kept: a copy in the
     /// form of the [module documentation](self).
-    pub fn mode_circuit(&self) -> ModeCircuit {
+    ///
+    /// # Errors
+    ///
+    /// [`BroadbandError::InvalidDiagonal`] if a port's self inductance is
+    /// negative or not finite. It is that of a whole loop, so positive
+    /// filament self inductances do not rule this out: nearly coincident
+    /// conductors can produce it.
+    pub fn mode_circuit(&self) -> Result<ModeCircuit, BroadbandError> {
         let system = self.system;
         let modes = Modes::of(self);
         // With every mode kept the port inductance is `L_pp` itself.
-        modes
-            .keep(&system.l_pp, &vec![true; modes.time_constants.len()])
-            .expect("the dense partial self inductances are not negative")
+        modes.keep(&system.l_pp, &vec![true; modes.time_constants.len()])
     }
 }
 
@@ -518,9 +525,11 @@ struct Scale {
 }
 
 impl Scale {
-    /// `√(|Z_jj| |Z_kk|)`, the scale of entry `(j, k)`.
+    /// `√(|Z_jj| |Z_kk|)`, the scale of entry `(j, k)`. The roots are taken
+    /// first: the product of two finite magnitudes can overflow, and any
+    /// error divided by infinity is zero.
     fn entry(&self, j: usize, k: usize) -> f64 {
-        (self.driving_points[j] * self.driving_points[k]).sqrt()
+        self.driving_points[j].sqrt() * self.driving_points[k].sqrt()
     }
 }
 
@@ -564,8 +573,9 @@ impl Sample {
 /// of a step.
 fn band_samples(fmin: f64, fmax: f64, per_decade: usize, offset: f64) -> Vec<f64> {
     // `fmax * LOWEST_SAMPLE` underflows to zero for a tiny `fmax`, and the
-    // number of decades down to zero is infinite.
-    let low = fmin.max(fmax * LOWEST_SAMPLE).max(f64::MIN_POSITIVE);
+    // number of decades down to zero is infinite. The smallest subnormal, not
+    // `MIN_POSITIVE`: a whole band can lie below the smallest normal number.
+    let low = fmin.max(fmax * LOWEST_SAMPLE).max(f64::from_bits(1));
     let decades = (fmax / low).log10();
     let steps = (decades * per_decade as f64).ceil() as usize;
     let mut samples = vec![fmin];

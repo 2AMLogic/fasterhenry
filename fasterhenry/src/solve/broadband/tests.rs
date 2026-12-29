@@ -64,7 +64,7 @@ pub(super) fn assert_passive(circuit: &ModeCircuit) {
 #[test]
 fn every_mode_reproduces_the_direct_impedance() {
     let system = two_port();
-    let circuit = system.reduce().unwrap().mode_circuit();
+    let circuit = system.reduce().unwrap().mode_circuit().unwrap();
     assert_eq!(
         circuit.time_constants().len(),
         system.counts().internal_meshes
@@ -131,7 +131,7 @@ fn a_mode_without_inductance_has_no_coupling_inductance() {
     // A rounding-level and an exactly zero time constant in one block.
     reduction.blocks[0].reduction.set_eigenvalue(0, 0.0);
     reduction.blocks[0].reduction.set_eigenvalue(1, 1e-30);
-    let circuit = reduction.mode_circuit();
+    let circuit = reduction.mode_circuit().unwrap();
     assert_eq!(circuit.time_constants().len(), total);
     for i in [0, 1] {
         assert_eq!(circuit.time_constants()[i], 0.0);

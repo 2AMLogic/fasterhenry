@@ -117,7 +117,7 @@ fn shifts(fmin: f64, fmax: f64) -> Vec<f64> {
         .max(fmax * LOWEST_FRACTION)
         .min(fmax * NARROWEST_FRACTION)
         // Both products underflow to zero for a tiny `fmax`.
-        .max(f64::MIN_POSITIVE)
+        .max(f64::from_bits(1))
         .min(fmax);
     let mut shifts = vec![0.0, TAU * fmax, TAU * low];
     for level in 1..=SHIFT_LEVELS {
