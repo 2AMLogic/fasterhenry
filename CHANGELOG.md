@@ -54,6 +54,12 @@ enforces this over every published document.
 
 ### Changed
 
+- The iterative path projects filaments onto its grid much faster, so
+  operator set-up is shorter. Axis-aligned filaments are integrated one
+  axis at a time, and tilted ones no longer collect and sort every
+  quadrature contribution. Results agree with the previous projection to
+  rounding (issue #559).
+
 - **Rust API break** for `fasterhenry_cli::Problem` struct literals. Add
   `planes: vec![]` and `plane_connections: vec![]` for a problem without
   plane declarations. Existing JSON documents and decks need no changes.

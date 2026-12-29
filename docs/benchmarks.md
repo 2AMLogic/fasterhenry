@@ -495,6 +495,36 @@ the part that speeds up least on 16 threads: 3.7–3.9× for the four rows
 together. A cheaper FFT convolution is the next thing to investigate after
 projection.
 
+#### Projection after #559
+
+The six tables above, and the two paragraphs on what dominates, were measured
+before issue #559 changed `project`, and have not been re-measured. It now
+factorizes the quadrature sum into three one-dimensional sums for
+axis-aligned filaments, and accumulates tilted ones in place; neither builds
+or sorts a tuple vector. The points and weights are unchanged, to rounding.
+
+Measured on one thread, before (`ded733d9d6`) and after (the #559 change on
+that commit), on one shared Linux 7.0 host (Intel Xeon Platinum 8488C, 16
+CPUs, load average 25–80), release build. Projection alone: CPU time of
+`grid::project_all`, three alternating runs each, from a temporary probe that
+is not in the repository. 2000 filaments of `benches/support.rs`'s cloud,
+default grid spacing, near-field radius and order:
+
+| filaments | before | after | peak RSS growth, before → after |
+|---|---|---|---|
+| axis-aligned | 1.16–1.21 s | 0.009–0.010 s | 17 → 13 MB |
+| tilted (the same draws in general position) | 1.12–1.25 s | 0.075–0.080 s | 21 → 14 MB |
+| tilted, plus 20 diagonals up to 38 grid cells long | 1.53–1.62 s | 0.088–0.101 s | 27 → 15 MB |
+
+The whole set-up of the axis-aligned cloud, `RAYON_NUM_THREADS=1 cargo bench
+-p fasterhenry --bench pfft -- pfft_setup` (criterion's estimate):
+
+| filaments | before | after |
+|---|---|---|
+| 1000 | 2.51 s | 1.60 s |
+| 2000 | 4.68 s | 3.72 s |
+| 5000 | 16.47 s | 13.21 s |
+
 An earlier one-thread measurement of this profile (commit `d4f0b0f54575`,
 rustc 1.99.0, on a shared host at a load average of 61–67) ran 48–70 %
 longer per size with wider spreads, and ranked the same two stages first with
