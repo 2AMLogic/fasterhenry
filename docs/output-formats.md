@@ -40,9 +40,12 @@ whatever path it is given.
 
 **Conversion.** With the per-port reference impedances `Z0_i`,
 `F = diag(√Z0_i)` and `Ẑ = F⁻¹ Z F⁻¹`, each frequency holds
-`S = (Ẑ − I)(Ẑ + I)⁻¹`. A singular or non-finite `S` is an error and no
-Touchstone file is written (other requested outputs, which are written
-first, remain).
+`S = (Ẑ − I)(Ẑ + I)⁻¹`. If the conversion is singular, too ill-conditioned
+to resolve in double precision, or non-finite, the CLI reports the frequency
+and leaves the Touchstone destination untouched. The conditioning check
+uses the scaled system's 1-norm condition number to flag solves that risk
+losing more than half of double precision's significant digits. Other
+requested outputs are written first.
 
 **`--touchstone-z0 <OHMS>`** is one positive finite real value for all
 ports, or a comma-separated list with exactly one per port, in **port

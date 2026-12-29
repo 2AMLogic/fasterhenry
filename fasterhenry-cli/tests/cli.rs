@@ -1600,6 +1600,71 @@ fn touchstone_accepts_a_tiny_reference() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+#[test]
+fn touchstone_refuses_an_unresolved_three_port_mode() {
+    let directory = scratch("touchstone-dependent-ports");
+    // The third port spans both segments. Z annihilates [1, 1, -1], so S
+    // must reflect that mode with coefficient -1 even at these impedances.
+    let deck = ".units m
+.default z=0 y=0 w=1 h=1 sigma=7e-18
+na x=0
+nb x=1
+nc x=2
+e1 na nb
+e2 nb nc
+.external na nb P1
+.external nb nc P2
+.external na nc P3
+.freq fmin=0 fmax=0 ndec=1
+.end";
+    std::fs::write(directory.join("chain.inp"), deck).unwrap();
+    let path = directory.join("chain.s3p");
+    std::fs::write(&path, "previous sweep").unwrap();
+    let export = |reference: &[&str]| {
+        let mut args = vec!["run", "chain.inp", "--touchstone", "chain.s3p"];
+        args.extend_from_slice(reference);
+        fasterhenry(&directory, &args)
+    };
+    for reference in [&[][..], &["--touchstone-z0", "500"]] {
+        let output = export(reference);
+        assert!(!output.status.success());
+        let message = stderr(&output);
+        assert!(
+            message.contains("ill-conditioned") && message.contains("0e0 Hz"),
+            "{message}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous sweep");
+    }
+
+    // A reference near the segment impedance resolves the same mode.
+    let output = export(&["--touchstone-z0", "1e17"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let file = read_touchstone(&path, 3);
+    let s = &file.points[0].1;
+    for i in 0..3 {
+        let v_i = if i == 2 { -1.0 } else { 1.0 };
+        assert!(
+            (s[(i, 0)] + s[(i, 1)] - s[(i, 2)] + v_i).norm() < 1e-12,
+            "{s}"
+        );
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn touchstone_writer_requires_positive_finite_references() {
+    let problem = fasterhenry_cli::read_inputs(&fixture("twobar.inp")).unwrap();
+    let sweep = fasterhenry_cli::run(&problem, Some(vec![0.0])).unwrap();
+    for bad in [0.0, -0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let error =
+            fasterhenry_cli::touchstone::write_touchstone(&sweep, &[50.0, bad]).unwrap_err();
+        assert!(
+            error.contains("port 2") && error.contains("positive finite"),
+            "{error}"
+        );
+    }
+}
+
 /// A refused `--touchstone` request fails before any output is created or
 /// truncated.
 #[test]

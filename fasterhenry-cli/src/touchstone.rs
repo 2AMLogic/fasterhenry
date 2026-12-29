@@ -24,6 +24,10 @@ pub const DEFAULT_REFERENCE_OHM: f64 = 50.0;
 /// ports.
 const PAIRS_PER_LINE: usize = 4;
 
+fn valid_reference(ohms: f64) -> bool {
+    ohms.is_finite() && ohms > 0.0
+}
+
 /// Parses a `--touchstone-z0` value: one positive finite reference impedance
 /// in ohms, or a comma-separated list of them in port order. The list's
 /// length is checked against the problem by [`port_references`].
@@ -33,7 +37,7 @@ pub fn parse_references(spec: &str) -> Result<Vec<f64>, String> {
         .map(|(index, entry)| {
             let text = entry.trim();
             match text.parse::<f64>() {
-                Ok(ohms) if ohms.is_finite() && ohms > 0.0 => Ok(ohms),
+                Ok(ohms) if valid_reference(ohms) => Ok(ohms),
                 _ => Err(format!(
                     "entry {}: '{text}' is not a reference impedance: expected a positive \
                      finite number of ohms",
@@ -77,54 +81,87 @@ pub fn frequency_order(frequencies_hz: &[f64]) -> Result<Vec<usize>, String> {
     }
 }
 
-/// `S` of the impedance matrix `z` for the per-port references
-/// `references`, or `None` when it is singular or not finite.
-fn s_parameters(z: &DMatrix<Complex<f64>>, references: &[f64]) -> Option<DMatrix<Complex<f64>>> {
-    // With R = diag(Z0_i), S = I − 2 F (Z + R)⁻¹ F. This never forms Z − R,
-    // which loses a reference far below Z, nor a ratio of references, which
-    // magnifies that loss or overflows. Z + R is formed in ohms, which keeps
-    // an exact cancellation in it exact.
+/// Induced matrix 1-norm (largest absolute column sum).
+fn one_norm(matrix: &DMatrix<Complex<f64>>) -> f64 {
+    matrix
+        .column_iter()
+        .map(|column| column.iter().map(|z| z.norm()).sum())
+        .fold(0.0, f64::max)
+}
+
+fn s_parameters(
+    z: &DMatrix<Complex<f64>>,
+    references: &[f64],
+) -> Result<DMatrix<Complex<f64>>, &'static str> {
+    // S = I − 2 G A⁻¹ G, with A = D (Z + R) D and G = D sqrt(R).
+    // D_ii = 1/sqrt(scale_i), where scale_i bounds both diagonal operands
+    // even when their sum in ohms would overflow.
     let n = references.len();
-    let mut sum = z.clone();
-    for (i, &z0) in references.iter().enumerate() {
-        sum[(i, i)] += z0;
-    }
-    // Invert A = D (Z + R) D instead, D being powers of two (no rounding)
-    // that bring the diagonal near one, so that nothing on the way to
-    // S = I − 2 (F D) A⁻¹ (D F) overflows or underflows needlessly.
-    let scales: Vec<f64> = (0..n)
+    let scales: Vec<_> = (0..n)
         .map(|i| {
-            let size = sum[(i, i)].re.abs().max(sum[(i, i)].im.abs());
-            if size > 0.0 && size.is_finite() {
-                2.0_f64.powi(-(size.log2() / 2.0).floor() as i32)
-            } else {
-                1.0
-            }
+            references[i]
+                .max(z[(i, i)].re.abs())
+                .max(z[(i, i)].im.abs())
         })
         .collect();
-    for i in 0..n {
-        for j in 0..n {
-            sum[(i, j)] = sum[(i, j)] * scales[i] * scales[j];
+    let roots: Vec<_> = scales.iter().map(|scale| scale.sqrt()).collect();
+    let a = DMatrix::from_fn(n, n, |i, j| {
+        let entry = z[(i, j)];
+        if i == j {
+            let scale = scales[i];
+            let r = references[i];
+            let re = if entry.re < 0.0 {
+                // Opposite signs can safely cancel in ohms before rounding.
+                (entry.re + r) / scale
+            } else {
+                entry.re / scale + r / scale
+            };
+            return Complex::new(re, entry.im / scale);
         }
+        let scale = roots[i] * roots[j];
+        if scale < f64::MIN_POSITIVE {
+            // Both roots are small. Keep the digits of their product that a
+            // subnormal divisor would lose.
+            entry / roots[i] / roots[j]
+        } else {
+            entry / scale
+        }
+    });
+    if a.iter().any(|z| !z.is_finite()) {
+        return Err("the scaled impedance is not finite");
     }
-    let mut s = sum.lu().solve(&DMatrix::identity(n, n))?;
+
+    let norm = one_norm(&a);
+    let mut s = a
+        .lu()
+        .try_inverse()
+        .ok_or("Z + R is singular or ill-conditioned")?;
+    // Rounding at order n·eps can be amplified by κ₁(A). Require the
+    // estimate to retain at least half the significant digits of f64.
+    let estimated_error = (n as f64 * f64::EPSILON) * norm * one_norm(&s);
+    if estimated_error > f64::EPSILON.sqrt() {
+        return Err("Z + R is too ill-conditioned for a reliable Touchstone conversion");
+    }
+
     let factors: Vec<f64> = references
         .iter()
-        .zip(&scales)
-        .map(|(z0, scale)| z0.sqrt() * scale)
+        .zip(roots)
+        .map(|(z0, root)| z0.sqrt() / root)
         .collect();
     for i in 0..n {
         for j in 0..n {
             // The larger factor first: the smaller may underflow on its own.
             let larger = factors[i].max(factors[j]);
             let smaller = factors[i].min(factors[j]);
-            let product = s[(i, j)] * larger * smaller * -2.0;
+            let product = s[(i, j)] * (-2.0 * larger) * smaller;
             s[(i, j)] = if i == j { product + 1.0 } else { product };
         }
     }
-    s.iter()
-        .all(|entry| entry.re.is_finite() && entry.im.is_finite())
-        .then_some(s)
+    if s.iter().all(|entry| entry.is_finite()) {
+        Ok(s)
+    } else {
+        Err("the S matrix is not finite")
+    }
 }
 
 /// Appends one frequency's data lines. Two ports are one line in the order
@@ -171,14 +208,20 @@ fn comment_text(label: &str) -> String {
 ///
 /// # Errors
 ///
-/// A message: the references do not match the ports, the sweep repeats a
-/// frequency, or `S` is singular or not finite at some frequency.
+/// Returns an error for an invalid reference value or count, a repeated
+/// frequency, or a singular, ill-conditioned or non-finite conversion.
 pub fn write_touchstone(result: &SweepResult, references: &[f64]) -> Result<String, String> {
     let n = result.ports.len();
     if n == 0 || references.len() != n {
         return Err(format!(
             "{} reference impedances for {n} ports",
             references.len()
+        ));
+    }
+    if let Some(port) = references.iter().position(|&z0| !valid_reference(z0)) {
+        return Err(format!(
+            "reference impedance for port {} must be a positive finite number of ohms",
+            port + 1
         ));
     }
     let order = frequency_order(&result.frequencies_hz)?;
@@ -203,7 +246,7 @@ pub fn write_touchstone(result: &SweepResult, references: &[f64]) -> Result<Stri
     for index in order {
         let frequency = result.frequencies_hz[index];
         let s = s_parameters(&result.impedance_ohm[index], references)
-            .ok_or_else(|| format!("the S matrix is singular or not finite at {frequency:e} Hz"))?;
+            .map_err(|error| format!("{error} at {frequency:e} Hz"))?;
         write_block(&mut text, frequency, &s);
     }
     Ok(text)
@@ -299,9 +342,9 @@ mod tests {
     fn singular_and_non_finite_matrices_have_no_s_parameters() {
         let one = |re: f64| DMatrix::from_element(1, 1, Complex::new(re, 0.0));
         // Z = -Z0 makes Ẑ + I zero.
-        assert!(s_parameters(&one(-64.0), &[64.0]).is_none());
-        assert!(s_parameters(&one(f64::NAN), &[50.0]).is_none());
-        assert!(s_parameters(&one(f64::INFINITY), &[50.0]).is_none());
+        assert!(s_parameters(&one(-64.0), &[64.0]).is_err());
+        assert!(s_parameters(&one(f64::NAN), &[50.0]).is_err());
+        assert!(s_parameters(&one(f64::INFINITY), &[50.0]).is_err());
         let matched = s_parameters(&one(50.0), &[50.0]).unwrap();
         assert!(matched[(0, 0)].norm() < 1e-15);
     }
@@ -310,7 +353,30 @@ mod tests {
     fn an_exact_cancellation_is_singular_at_the_default_reference() {
         // √50 · √50 is not 50 in f64.
         let z = DMatrix::from_element(1, 1, Complex::new(-DEFAULT_REFERENCE_OHM, 0.0));
-        assert!(s_parameters(&z, &[DEFAULT_REFERENCE_OHM]).is_none());
+        assert!(s_parameters(&z, &[DEFAULT_REFERENCE_OHM]).is_err());
+    }
+
+    #[test]
+    fn a_matched_port_has_zero_reflection_across_the_impedance_range() {
+        for r in [f64::from_bits(1), 50.0, 1e308, f64::MAX] {
+            let z = DMatrix::from_element(1, 1, Complex::new(r, 0.0));
+            let s = s_parameters(&z, &[r]).unwrap();
+            assert_eq!(s[(0, 0)], Complex::new(0.0, 0.0), "{r:e}");
+        }
+    }
+
+    #[test]
+    fn scaling_all_impedances_preserves_the_two_port_conversion() {
+        // Z = [[1, 1], [1, 3]], R = diag(1, 2), det(Z + R) = 9 in
+        // units of u. This includes a subnormal mutual impedance and a
+        // diagonal whose sum overflows in ohms.
+        for u in [f64::from_bits(1), 1.0, 5e307] {
+            let z = DMatrix::from_row_slice(2, 2, &[u, u, u, 3.0 * u]).map(Complex::from);
+            let s = s_parameters(&z, &[u, 2.0 * u]).unwrap();
+            let mutual = 2.0 * 2.0_f64.sqrt() / 9.0;
+            let expected = DMatrix::from_row_slice(2, 2, &[-1.0 / 9.0, mutual, mutual, 1.0 / 9.0]);
+            assert!((s - expected.map(Complex::from)).norm() < 1e-14, "{u:e}");
+        }
     }
 
     #[test]
