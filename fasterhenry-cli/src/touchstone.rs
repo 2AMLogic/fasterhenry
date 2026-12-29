@@ -80,33 +80,46 @@ pub fn frequency_order(frequencies_hz: &[f64]) -> Result<Vec<usize>, String> {
 /// `S` of the impedance matrix `z` for the per-port references
 /// `references`, or `None` when it is singular or not finite.
 fn s_parameters(z: &DMatrix<Complex<f64>>, references: &[f64]) -> Option<DMatrix<Complex<f64>>> {
-    // With R = diag(Z0_i), S = F X F⁻¹ where (Z + R) X = Z − R. Solving in
-    // ohms keeps an exact cancellation in Z + R exact, which dividing by
-    // √Z0 · √Z0 first would round away.
+    // With R = diag(Z0_i), S = I − 2 F (Z + R)⁻¹ F. This never forms Z − R,
+    // which loses a reference far below Z, nor a ratio of references, which
+    // magnifies that loss or overflows. Z + R is formed in ohms, which keeps
+    // an exact cancellation in it exact.
+    let n = references.len();
     let mut sum = z.clone();
-    let mut difference = z.clone();
     for (i, &z0) in references.iter().enumerate() {
         sum[(i, i)] += z0;
-        difference[(i, i)] -= z0;
     }
-    // Complex division squares the divisor's magnitude, so bring each row of
-    // Z + R near one. That leaves X unchanged, and a power of two adds no
-    // rounding.
-    for i in 0..references.len() {
-        let largest = sum.row(i).iter().fold(0.0_f64, |largest, entry| {
-            largest.max(entry.re.abs()).max(entry.im.abs())
-        });
-        if largest > 0.0 && largest.is_finite() {
-            let exponent = largest.log2().floor().clamp(-1022.0, 1022.0) as i32;
-            let scale = 2.0_f64.powi(-exponent);
-            sum.row_mut(i).apply(|entry| *entry *= scale);
-            difference.row_mut(i).apply(|entry| *entry *= scale);
+    // Invert A = D (Z + R) D instead, D being powers of two (no rounding)
+    // that bring the diagonal near one, so that nothing on the way to
+    // S = I − 2 (F D) A⁻¹ (D F) overflows or underflows needlessly.
+    let scales: Vec<f64> = (0..n)
+        .map(|i| {
+            let size = sum[(i, i)].re.abs().max(sum[(i, i)].im.abs());
+            if size > 0.0 && size.is_finite() {
+                2.0_f64.powi(-(size.log2() / 2.0).floor() as i32)
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    for i in 0..n {
+        for j in 0..n {
+            sum[(i, j)] = sum[(i, j)] * scales[i] * scales[j];
         }
     }
-    let mut s = sum.lu().solve(&difference)?;
-    for i in 0..s.nrows() {
-        for j in 0..s.ncols() {
-            s[(i, j)] *= references[i].sqrt() / references[j].sqrt();
+    let mut s = sum.lu().solve(&DMatrix::identity(n, n))?;
+    let factors: Vec<f64> = references
+        .iter()
+        .zip(&scales)
+        .map(|(z0, scale)| z0.sqrt() * scale)
+        .collect();
+    for i in 0..n {
+        for j in 0..n {
+            // The larger factor first: the smaller may underflow on its own.
+            let larger = factors[i].max(factors[j]);
+            let smaller = factors[i].min(factors[j]);
+            let product = s[(i, j)] * larger * smaller * -2.0;
+            s[(i, j)] = if i == j { product + 1.0 } else { product };
         }
     }
     s.iter()
@@ -315,6 +328,56 @@ mod tests {
         assert!((s[(0, 0)] - 1.0).norm() < 1e-12, "{s}");
         assert!((s[(1, 1)] + 1.0).norm() < 1e-12, "{s}");
         assert!(s[(0, 1)].norm() < 1e-12 && s[(1, 0)].norm() < 1e-12, "{s}");
+    }
+
+    fn coupled() -> DMatrix<Complex<f64>> {
+        DMatrix::from_fn(2, 2, |i, j| {
+            if i == j {
+                Complex::new(0.05, 0.09)
+            } else {
+                Complex::new(0.01, 0.03)
+            }
+        })
+    }
+
+    #[test]
+    fn mixed_references_keep_transmission_in_both_directions() {
+        let z = coupled();
+        for [r1, r2] in [[1e-40, 50.0], [50.0, 1e-40], [1e-40, 1e40], [50.0, 75.0]] {
+            let det = (z[(0, 0)] + r1) * (z[(1, 1)] + r2) - z[(0, 1)] * z[(1, 0)];
+            let expected = z[(1, 0)] / det * (2.0 * r1.sqrt() * r2.sqrt());
+            let s = s_parameters(&z, &[r1, r2]).unwrap();
+            for entry in [s[(1, 0)], s[(0, 1)]] {
+                assert!(
+                    (entry - expected).norm() <= 1e-12 * expected.norm(),
+                    "{r1:e}, {r2:e}: {entry} != {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn references_at_opposite_ends_of_the_range_stay_finite() {
+        let z = coupled();
+        let (huge, tiny) = (1e308_f64, 1e-320_f64);
+        // The limit of the two-port expression as R1 → ∞ and R2 → 0.
+        let expected = z[(1, 0)] / z[(1, 1)] * (2.0 * (tiny.sqrt() / huge.sqrt()));
+        for (references, open, short) in [([huge, tiny], 0, 1), ([tiny, huge], 1, 0)] {
+            let s = s_parameters(&z, &references).unwrap();
+            assert!((s[(open, open)] + 1.0).norm() < 1e-12, "{s}");
+            assert!((s[(short, short)] - 1.0).norm() < 1e-12, "{s}");
+            for entry in [s[(1, 0)], s[(0, 1)]] {
+                // Both are subnormal, so only some digits survive.
+                assert!((entry - expected).norm() <= 1e-6 * expected.norm(), "{s}");
+            }
+        }
+        // Both references huge: the transmission is 2 Z21 / R.
+        let s = s_parameters(&z, &[huge, huge]).unwrap();
+        let expected = z[(1, 0)] / huge * 2.0;
+        assert!(
+            (s[(1, 0)] - expected).norm() <= 1e-6 * expected.norm(),
+            "{s}"
+        );
     }
 
     #[test]
