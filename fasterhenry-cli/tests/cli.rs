@@ -1574,6 +1574,32 @@ fn touchstone_recovers_the_impedance_sweep() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// A reference far below the port impedance is an open circuit's `S = 1`, not
+/// an overflow.
+#[test]
+fn touchstone_accepts_a_tiny_reference() {
+    let directory = scratch("touchstone-tiny-reference");
+    let deck = fixture("spiral.json");
+    let output = fasterhenry(
+        &directory,
+        &[
+            "run",
+            deck.to_str().unwrap(),
+            "--touchstone",
+            "out.s1p",
+            "--touchstone-z0",
+            "1e-160",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let file = read_touchstone(&directory.join("out.s1p"), 1);
+    assert!(!file.points.is_empty());
+    for (frequency, s) in &file.points {
+        assert!((s[(0, 0)] - 1.0).norm() < 1e-12, "{frequency:e} Hz: {s}");
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// A refused `--touchstone` request fails before any output is created or
 /// truncated.
 #[test]
@@ -1585,6 +1611,12 @@ fn touchstone_refusals_leave_every_output_alone() {
     problem.frequencies_hz = vec![1e6, 1e9, 1e6];
     std::fs::write(
         directory.join("repeated.json"),
+        serde_json::to_string(&problem).unwrap(),
+    )
+    .unwrap();
+    problem.ports.clear();
+    std::fs::write(
+        directory.join("noports.json"),
         serde_json::to_string(&problem).unwrap(),
     )
     .unwrap();
@@ -1622,6 +1654,11 @@ fn touchstone_refusals_leave_every_output_alone() {
         &["--touchstone", "old.s1p"],
         &["--touchstone", "repeats"],
     );
+    for extra in [&[][..], &["--touchstone-z0", "50,75"][..]] {
+        let mut args = vec!["--touchstone", "old.s1p"];
+        args.extend_from_slice(extra);
+        refused("noports.json", &args, &["--touchstone", "no ports"]);
+    }
     refused(deck, &["--touchstone", deck], &["--touchstone", "input"]);
     refused(
         deck,

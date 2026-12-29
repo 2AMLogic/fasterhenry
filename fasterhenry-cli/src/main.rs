@@ -115,10 +115,12 @@ fn main() -> anyhow::Result<()> {
         eprintln!("solver: iterative (matrix-free precorrected-FFT + GMRES)");
     }
     // Also before the sweep and any output: what only Touchstone refuses, a
-    // reference list of the wrong length or a repeated frequency. A problem
-    // with no ports is left to the sweep to name.
+    // no ports, a reference list of the wrong length or a repeated frequency.
     let touchstone = match touchstone {
-        Some(path) if !problem.ports.is_empty() => {
+        Some(path) => {
+            if problem.ports.is_empty() {
+                anyhow::bail!("--touchstone: the problem has no ports");
+            }
             let references = port_references(&references, problem.ports.len())
                 .map_err(|m| anyhow::anyhow!("--touchstone-z0: {m}"))?;
             frequency_order(
@@ -129,7 +131,7 @@ fn main() -> anyhow::Result<()> {
             .map_err(|m| anyhow::anyhow!("--touchstone: {m}"))?;
             Some((path, references))
         }
-        _ => None,
+        None => None,
     };
     // Before the sweep and before any output is opened: a system without a
     // broadband circuit is an error that leaves nothing half written.

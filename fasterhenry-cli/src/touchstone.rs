@@ -80,16 +80,35 @@ pub fn frequency_order(frequencies_hz: &[f64]) -> Result<Vec<usize>, String> {
 /// `S` of the impedance matrix `z` for the per-port references
 /// `references`, or `None` when it is singular or not finite.
 fn s_parameters(z: &DMatrix<Complex<f64>>, references: &[f64]) -> Option<DMatrix<Complex<f64>>> {
-    let n = references.len();
-    let normalized = DMatrix::from_fn(n, n, |i, j| {
-        z[(i, j)] / (references[i].sqrt() * references[j].sqrt())
-    });
-    let identity = DMatrix::<Complex<f64>>::identity(n, n);
-    // Ẑ − I and (Ẑ + I)⁻¹ commute, so S is the solution of
-    // (Ẑ + I) S = Ẑ − I.
-    let s = (&normalized + &identity)
-        .lu()
-        .solve(&(&normalized - &identity))?;
+    // With R = diag(Z0_i), S = F X F⁻¹ where (Z + R) X = Z − R. Solving in
+    // ohms keeps an exact cancellation in Z + R exact, which dividing by
+    // √Z0 · √Z0 first would round away.
+    let mut sum = z.clone();
+    let mut difference = z.clone();
+    for (i, &z0) in references.iter().enumerate() {
+        sum[(i, i)] += z0;
+        difference[(i, i)] -= z0;
+    }
+    // Complex division squares the divisor's magnitude, so bring each row of
+    // Z + R near one. That leaves X unchanged, and a power of two adds no
+    // rounding.
+    for i in 0..references.len() {
+        let largest = sum.row(i).iter().fold(0.0_f64, |largest, entry| {
+            largest.max(entry.re.abs()).max(entry.im.abs())
+        });
+        if largest > 0.0 && largest.is_finite() {
+            let exponent = largest.log2().floor().clamp(-1022.0, 1022.0) as i32;
+            let scale = 2.0_f64.powi(-exponent);
+            sum.row_mut(i).apply(|entry| *entry *= scale);
+            difference.row_mut(i).apply(|entry| *entry *= scale);
+        }
+    }
+    let mut s = sum.lu().solve(&difference)?;
+    for i in 0..s.nrows() {
+        for j in 0..s.ncols() {
+            s[(i, j)] *= references[i].sqrt() / references[j].sqrt();
+        }
+    }
     s.iter()
         .all(|entry| entry.re.is_finite() && entry.im.is_finite())
         .then_some(s)
@@ -272,6 +291,30 @@ mod tests {
         assert!(s_parameters(&one(f64::INFINITY), &[50.0]).is_none());
         let matched = s_parameters(&one(50.0), &[50.0]).unwrap();
         assert!(matched[(0, 0)].norm() < 1e-15);
+    }
+
+    #[test]
+    fn an_exact_cancellation_is_singular_at_the_default_reference() {
+        // √50 · √50 is not 50 in f64.
+        let z = DMatrix::from_element(1, 1, Complex::new(-DEFAULT_REFERENCE_OHM, 0.0));
+        assert!(s_parameters(&z, &[DEFAULT_REFERENCE_OHM]).is_none());
+    }
+
+    #[test]
+    fn extreme_references_do_not_overflow_the_solve() {
+        let z = DMatrix::from_element(1, 1, Complex::new(0.05, 0.09));
+        for (z0, limit) in [(1e-160, 1.0), (1e-300, 1.0), (1e160, -1.0), (1e300, -1.0)] {
+            let s = s_parameters(&z, &[z0]).unwrap();
+            assert!((s[(0, 0)] - limit).norm() < 1e-12, "{z0:e}: {s}");
+        }
+        // A short at one port and an open at the other, both nearly ideal.
+        let z = DMatrix::from_fn(2, 2, |i, j| {
+            Complex::new(if i == j { 0.05 } else { 0.01 }, 0.09)
+        });
+        let s = s_parameters(&z, &[1e-160, 1e160]).unwrap();
+        assert!((s[(0, 0)] - 1.0).norm() < 1e-12, "{s}");
+        assert!((s[(1, 1)] + 1.0).norm() < 1e-12, "{s}");
+        assert!(s[(0, 1)].norm() < 1e-12 && s[(1, 0)].norm() < 1e-12, "{s}");
     }
 
     #[test]
