@@ -25,8 +25,16 @@
 //! cache-resident pass. That is a little over half the work of a full
 //! padded 3-D FFT pair, and only `N₀` of the `M₀` planes are ever stored in
 //! grid order.
+//!
+//! # Reuse
+//!
+//! Every buffer of a convolution lives in a caller-owned [`Workspace`]: the
+//! planes, the axis-0 columns, and one plane-transpose and FFT scratch buffer
+//! per thread of the rayon pool. A repeated convolution of the same size
+//! therefore allocates none of them. Taking the workspace by `&mut` is what
+//! keeps concurrent convolutions apart; the [`Convolver`] itself is immutable.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use num_complex::Complex64;
 use rayon::prelude::*;
@@ -39,7 +47,48 @@ const PARALLEL_CHUNK: usize = 1 << 14;
 /// contiguous values instead of single ones.
 const COLUMN_BLOCK: usize = 16;
 
+/// Side of the square tiles of the plane transpose: 16 × 16 complex values
+/// are 4 KiB read and 4 KiB written, so both tiles stay in the L1 cache.
+const TRANSPOSE_BLOCK: usize = 16;
+
 const ZERO: Complex64 = Complex64::new(0.0, 0.0);
+
+/// The reusable buffers of a [`Convolver`].
+#[derive(Debug, Default)]
+pub(crate) struct Workspace {
+    /// The `N₀` planes of `M₁ × M₂` points held in grid order.
+    data: Vec<Complex64>,
+    /// The padded grid as axis-0 columns.
+    columns: Vec<Complex64>,
+    /// One buffer per pool thread: a transposed plane, then FFT scratch.
+    threads: Vec<Mutex<Vec<Complex64>>>,
+    /// Convolution passes run with this workspace.
+    #[cfg(test)]
+    pub(crate) passes: usize,
+}
+
+/// Sets `buffer` to `len` values of unspecified content, allocating only when
+/// it has to grow. The old allocation is freed first, and the new one is
+/// requested zeroed (`vec!`), which for large buffers leaves the pages to be
+/// first touched by the parallel passes that fill them.
+pub(crate) fn resize<T: Clone + Default>(buffer: &mut Vec<T>, len: usize) {
+    if buffer.capacity() < len {
+        *buffer = Vec::new();
+        *buffer = vec![T::default(); len];
+    } else {
+        buffer.resize(len, T::default());
+    }
+}
+
+/// Runs `f` on the calling thread's buffer. `f` must not enter rayon: the
+/// buffer is locked, and a stolen task could ask for it again.
+fn with_thread_buffer<R>(
+    threads: &[Mutex<Vec<Complex64>>],
+    f: impl FnOnce(&mut [Complex64]) -> R,
+) -> R {
+    let slot = rayon::current_thread_index().unwrap_or(0) % threads.len();
+    f(&mut threads[slot].lock().unwrap_or_else(PoisonError::into_inner))
+}
 
 /// A planned convolution on a fixed grid.
 pub(crate) struct Convolver {
@@ -128,8 +177,11 @@ impl Convolver {
                 }
             });
         // The full (unpruned) forward transform of the kernel.
-        convolver.planes(&mut data, m1, false);
-        let mut columns = convolver.gather(&data);
+        let mut threads = Vec::new();
+        convolver.prepare_threads(&mut threads);
+        convolver.planes(&mut data, m1, false, &threads);
+        let mut columns = vec![ZERO; m0 * m1 * m2];
+        convolver.gather(&data, &mut columns);
         drop(data);
         lines(&mut columns, m0, &convolver.forward[0]);
         let scale = 1.0 / (m0 * m1 * m2) as f64;
@@ -149,67 +201,138 @@ impl Convolver {
         self.padded
     }
 
-    /// Convolves `first` and, if given, `second` with the kernel. Both are
-    /// indexed like the unpadded grid (`k` fastest). Returns the two
-    /// potentials; the second is empty when `second` is `None`.
-    pub(crate) fn convolve(&self, first: &[f64], second: Option<&[f64]>) -> (Vec<f64>, Vec<f64>) {
+    /// Longest scratch any of the planned transforms asks for.
+    fn scratch_len(&self) -> usize {
+        self.forward
+            .iter()
+            .chain(&self.inverse)
+            .map(|plan| plan.get_inplace_scratch_len())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Length of one thread's buffer: a plane and the FFT scratch.
+    fn thread_buffer_len(&self) -> usize {
+        self.padded[1] * self.padded[2] + self.scratch_len()
+    }
+
+    /// One buffer for every thread of the current pool.
+    fn prepare_threads(&self, threads: &mut Vec<Mutex<Vec<Complex64>>>) {
+        threads.resize_with(rayon::current_num_threads().max(1), Mutex::default);
+        let len = self.thread_buffer_len();
+        for buffer in threads {
+            resize(
+                buffer.get_mut().unwrap_or_else(PoisonError::into_inner),
+                len,
+            );
+        }
+    }
+
+    /// Bytes a [`Workspace`] holds after a convolution on the current pool.
+    pub(crate) fn workspace_bytes(&self) -> usize {
+        let [m0, m1, m2] = self.padded;
+        let values = self.dims[0] * m1 * m2
+            + m0 * m1 * m2
+            + rayon::current_num_threads().max(1) * self.thread_buffer_len();
+        values * std::mem::size_of::<Complex64>()
+    }
+
+    /// Convolves the complex grid `source` (indexed like the unpadded grid,
+    /// `k` fastest) with the kernel into `potential`. The kernel being real,
+    /// the real and imaginary channels are convolved independently.
+    pub(crate) fn convolve_complex(
+        &self,
+        workspace: &mut Workspace,
+        source: &[Complex64],
+        potential: &mut [Complex64],
+    ) {
+        let [_, n1, n2] = self.dims;
+        let [_, m1, m2] = self.padded;
+        self.transform(workspace, |first, line| {
+            line.copy_from_slice(&source[first..first + n2]);
+        });
+        let data = &workspace.data;
+        potential
+            .par_chunks_mut(n1 * n2)
+            .enumerate()
+            .for_each(|(i, slab)| {
+                for (j, line) in slab.chunks_mut(n2).enumerate() {
+                    let at = (i * m1 + j) * m2;
+                    line.copy_from_slice(&data[at..at + n2]);
+                }
+            });
+    }
+
+    /// One convolution pass. `load(first, line)` writes the `N₂` sources of
+    /// the grid line starting at grid index `first`; the potential of grid
+    /// point `(i, j, k)` is left at `workspace.data[(i·M₁ + j)·M₂ + k]`.
+    fn transform(&self, workspace: &mut Workspace, load: impl Fn(usize, &mut [Complex64]) + Sync) {
         let [n0, n1, n2] = self.dims;
         let [m0, m1, m2] = self.padded;
+        let Workspace {
+            data,
+            columns,
+            threads,
+            ..
+        } = workspace;
+        #[cfg(test)]
+        {
+            workspace.passes += 1;
+        }
         // Only the first N₀ planes are ever non-zero in grid order.
-        let mut data = vec![ZERO; n0 * m1 * m2];
+        resize(data, n0 * m1 * m2);
+        resize(columns, m0 * m1 * m2);
+        self.prepare_threads(threads);
         data.par_chunks_mut(m1 * m2)
             .enumerate()
             .for_each(|(i, slab)| {
+                // The padding is read by the forward transforms, and holds
+                // whatever the previous pass left there.
+                slab.fill(ZERO);
                 for j in 0..n1 {
-                    let source = (i * n1 + j) * n2;
-                    let target = &mut slab[j * m2..j * m2 + n2];
-                    for (k, value) in target.iter_mut().enumerate() {
-                        let im = second.map_or(0.0, |s| s[source + k]);
-                        *value = Complex64::new(first[source + k], im);
-                    }
+                    load((i * n1 + j) * n2, &mut slab[j * m2..j * m2 + n2]);
                 }
             });
-        self.planes(&mut data, n1, false);
-        let mut columns = self.gather(&data);
+        self.planes(data, n1, false, threads);
+        self.gather(data, columns);
         // Axis 0 forward, the spectrum product and axis 0 inverse, a batch of
         // columns at a time while it is in cache.
         let batch = m0 * (PARALLEL_CHUNK / m0).max(1);
         let (forward, inverse) = (&self.forward[0], &self.inverse[0]);
-        let scratch_len = forward
-            .get_inplace_scratch_len()
-            .max(inverse.get_inplace_scratch_len());
         columns
             .par_chunks_mut(batch)
             .zip(self.spectrum.par_chunks(batch))
-            .for_each_init(
-                || vec![ZERO; scratch_len],
-                |scratch, (chunk, spectrum)| {
+            .for_each(|(chunk, spectrum)| {
+                with_thread_buffer(threads, |scratch| {
                     forward.process_with_scratch(chunk, scratch);
                     chunk.iter_mut().zip(spectrum).for_each(|(z, &s)| *z *= s);
                     inverse.process_with_scratch(chunk, scratch);
-                },
-            );
-        self.scatter(&columns, &mut data);
-        drop(columns);
-        self.planes(&mut data, n1, true);
-
-        let extract = |part: fn(&Complex64) -> f64| {
-            let mut out = vec![0.0; n0 * n1 * n2];
-            out.par_chunks_mut(n1 * n2)
-                .enumerate()
-                .for_each(|(i, slab)| {
-                    for j in 0..n1 {
-                        let source = (i * m1 + j) * m2;
-                        for k in 0..n2 {
-                            slab[j * n2 + k] = part(&data[source + k]);
-                        }
-                    }
                 });
-            out
-        };
-        let out_first = extract(|z| z.re);
+            });
+        self.scatter(columns, data);
+        self.planes(data, n1, true, threads);
+    }
+
+    /// Convolves `first` and, if given, `second` with the kernel. Both are
+    /// indexed like the unpadded grid (`k` fastest). Returns the two
+    /// potentials; the second is empty when `second` is `None`.
+    #[cfg(test)]
+    pub(crate) fn convolve(
+        &self,
+        workspace: &mut Workspace,
+        first: &[f64],
+        second: Option<&[f64]>,
+    ) -> (Vec<f64>, Vec<f64>) {
+        let source: Vec<Complex64> = first
+            .iter()
+            .enumerate()
+            .map(|(g, &re)| Complex64::new(re, second.map_or(0.0, |s| s[g])))
+            .collect();
+        let mut potential = vec![ZERO; source.len()];
+        self.convolve_complex(workspace, &source, &mut potential);
+        let out_first = potential.iter().map(|z| z.re).collect();
         let out_second = if second.is_some() {
-            extract(|z| z.im)
+            potential.iter().map(|z| z.im).collect()
         } else {
             Vec::new()
         };
@@ -220,19 +343,22 @@ impl Convolver {
     /// `data` (each `M₁ × M₂`). Only the first `rows` axis-2 lines of each
     /// plane are transformed: forward, the others are zero; inverse, they
     /// are not needed. Forward does axis 2 then 1, inverse 1 then 2.
-    fn planes(&self, data: &mut [Complex64], rows: usize, inverse: bool) {
+    fn planes(
+        &self,
+        data: &mut [Complex64],
+        rows: usize,
+        inverse: bool,
+        threads: &[Mutex<Vec<Complex64>>],
+    ) {
         let [_, m1, m2] = self.padded;
         let plans = if inverse {
             &self.inverse
         } else {
             &self.forward
         };
-        let scratch_len = plans[1]
-            .get_inplace_scratch_len()
-            .max(plans[2].get_inplace_scratch_len());
-        data.par_chunks_mut(m1 * m2).for_each_init(
-            || (vec![ZERO; m1 * m2], vec![ZERO; scratch_len]),
-            |(transposed, scratch), plane| {
+        data.par_chunks_mut(m1 * m2).for_each(|plane| {
+            with_thread_buffer(threads, |buffer| {
+                let (transposed, scratch) = buffer.split_at_mut(m1 * m2);
                 let axis2 = |plane: &mut [Complex64], scratch: &mut [Complex64]| {
                     if m2 > 1 {
                         plans[2].process_with_scratch(&mut plane[..rows * m2], scratch);
@@ -249,18 +375,17 @@ impl Convolver {
                 if inverse {
                     axis2(plane, scratch);
                 }
-            },
-        );
+            });
+        });
     }
 
     /// The axis-0 lines of the padded grid as contiguous columns
     /// (`columns[c·M₀ + i] = data[i·M₁M₂ + c]`), zero beyond the planes held
     /// in `data`.
-    fn gather(&self, data: &[Complex64]) -> Vec<Complex64> {
+    fn gather(&self, data: &[Complex64], columns: &mut [Complex64]) {
         let [m0, m1, m2] = self.padded;
         let stride = m1 * m2;
         let planes = data.len() / stride;
-        let mut columns = vec![ZERO; m0 * stride];
         columns
             .par_chunks_mut(COLUMN_BLOCK * m0)
             .enumerate()
@@ -273,8 +398,10 @@ impl Convolver {
                         out[b * m0 + i] = value;
                     }
                 }
+                for column in out.chunks_mut(m0) {
+                    column[planes..].fill(ZERO);
+                }
             });
-        columns
     }
 
     /// The inverse of [`gather`](Self::gather), for the planes `data` holds.
@@ -311,9 +438,15 @@ fn lines(data: &mut [Complex64], len: usize, plan: &Arc<dyn Fft<f64>>) {
 
 /// `to` (`cols × rows`) = transpose of `from` (`rows × cols`), row-major.
 fn transpose(from: &[Complex64], to: &mut [Complex64], rows: usize, cols: usize) {
-    for r in 0..rows {
-        for c in 0..cols {
-            to[c * rows + r] = from[r * cols + c];
+    for r0 in (0..rows).step_by(TRANSPOSE_BLOCK) {
+        let r1 = rows.min(r0 + TRANSPOSE_BLOCK);
+        for c0 in (0..cols).step_by(TRANSPOSE_BLOCK) {
+            let c1 = cols.min(c0 + TRANSPOSE_BLOCK);
+            for r in r0..r1 {
+                for (c, &value) in (c0..c1).zip(&from[r * cols + c0..r * cols + c1]) {
+                    to[c * rows + r] = value;
+                }
+            }
         }
     }
 }
@@ -332,7 +465,9 @@ mod tests {
         assert_eq!(padded_size(4), 8);
     }
 
-    fn direct_sum_check(dims: [usize; 3]) {
+    /// Repeated convolutions in one workspace, against the direct sum:
+    /// changing data, paired and single input, and zeros after non-zeros.
+    fn direct_sum_check(workspace: &mut Workspace, dims: [usize; 3]) {
         let kernel = |d: [i64; 3]| {
             let r2 = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) as f64;
             if r2 == 0.0 {
@@ -345,37 +480,121 @@ mod tests {
         let len = dims.iter().product::<usize>();
         let a: Vec<f64> = (0..len).map(|i| ((i * 37) % 11) as f64 - 5.0).collect();
         let b: Vec<f64> = (0..len).map(|i| ((i * 13) % 7) as f64 * 0.5).collect();
-        let (pa, pb) = conv.convolve(&a, Some(&b));
-        let (pa_alone, empty) = conv.convolve(&a, None);
-        assert!(empty.is_empty());
+        let c: Vec<f64> = (0..len).map(|i| ((i * 5) % 9) as f64 - 2.0).collect();
+        let zero = vec![0.0; len];
         let point = |i: usize| {
             let k = i % dims[2];
             let rest = i / dims[2];
             [(rest / dims[1]) as i64, (rest % dims[1]) as i64, k as i64]
         };
-        for g in 0..len {
-            let (mut da, mut db) = (0.0, 0.0);
-            for h in 0..len {
-                let (pg, ph) = (point(g), point(h));
-                let k = kernel([pg[0] - ph[0], pg[1] - ph[1], pg[2] - ph[2]]);
-                da += k * a[h];
-                db += k * b[h];
+        let direct = |q: &[f64]| -> Vec<f64> {
+            (0..len)
+                .map(|g| {
+                    (0..len)
+                        .map(|h| {
+                            let (pg, ph) = (point(g), point(h));
+                            kernel([pg[0] - ph[0], pg[1] - ph[1], pg[2] - ph[2]]) * q[h]
+                        })
+                        .sum()
+                })
+                .collect()
+        };
+        let mut check = |first: &[f64], second: Option<&[f64]>| {
+            let (pa, pb) = conv.convolve(workspace, first, second);
+            let mut pairs = vec![(pa, direct(first))];
+            match second {
+                Some(second) => pairs.push((pb, direct(second))),
+                None => assert!(pb.is_empty()),
             }
-            assert!((pa[g] - da).abs() < 1e-12 * da.abs().max(1.0), "{dims:?}");
-            assert!((pb[g] - db).abs() < 1e-12 * db.abs().max(1.0), "{dims:?}");
-            assert!(
-                (pa_alone[g] - da).abs() < 1e-12 * da.abs().max(1.0),
-                "{dims:?}"
-            );
-        }
+            for (got, want) in pairs {
+                for (g, w) in got.iter().zip(want) {
+                    assert!((g - w).abs() < 1e-12 * w.abs().max(1.0), "{dims:?}");
+                }
+            }
+        };
+        check(&a, Some(&b));
+        check(&a, None);
+        check(&c, Some(&a));
+        check(&b, None);
+        check(&zero, Some(&zero));
+        check(&a, Some(&b));
+        check(&zero, None);
+        check(&c, Some(&zero));
     }
 
     #[test]
     fn fft_convolution_equals_direct_sum() {
-        // Flat, thin and single-point axes, and a grid with more axis-0
-        // columns than one gather block.
-        for dims in [[5, 1, 7], [1, 1, 1], [1, 6, 1], [3, 4, 5], [7, 5, 6]] {
-            direct_sum_check(dims);
+        // Flat, thin and single-point axes, a grid with more axis-0 columns
+        // than one gather block, and multi-block 3-D grids whose padded
+        // planes cross a transpose block boundary along both axes, exactly
+        // and partially. One workspace serves them all, growing and
+        // shrinking.
+        let mut workspace = Workspace::default();
+        for dims in [
+            [5, 1, 7],
+            [1, 1, 1],
+            [1, 6, 1],
+            [3, 4, 5],
+            [7, 5, 6],
+            [3, 11, 13],
+            [2, 9, 8],
+            [4, 1, 20],
+            [2, 19, 1],
+            [3, 4, 5],
+        ] {
+            direct_sum_check(&mut workspace, dims);
         }
+    }
+
+    #[test]
+    fn transpose_handles_rectangles_and_partial_blocks() {
+        let b = TRANSPOSE_BLOCK;
+        for (rows, cols) in [
+            (1, 1),
+            (1, b + 1),
+            (b, b),
+            (b + 1, b - 1),
+            (2 * b, 3 * b),
+            (b + 3, 2 * b + 5),
+        ] {
+            let from: Vec<Complex64> = (0..rows * cols)
+                .map(|i| Complex64::new(i as f64, -(i as f64)))
+                .collect();
+            let mut to = vec![ZERO; rows * cols];
+            transpose(&from, &mut to, rows, cols);
+            for r in 0..rows {
+                for c in 0..cols {
+                    assert_eq!(to[c * rows + r], from[r * cols + c], "{rows}×{cols}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_warmed_up_workspace_is_not_reallocated() {
+        let conv = Convolver::new([6, 10, 12], |_| 1.0);
+        let mut workspace = Workspace::default();
+        let source = vec![Complex64::new(1.0, -1.0); 6 * 10 * 12];
+        let mut potential = vec![ZERO; source.len()];
+        let buffers = |w: &mut Workspace| {
+            let mut out = vec![
+                (w.data.as_ptr(), w.data.capacity()),
+                (w.columns.as_ptr(), w.columns.capacity()),
+            ];
+            for thread in &mut w.threads {
+                let buffer = thread.get_mut().unwrap();
+                out.push((buffer.as_ptr(), buffer.capacity()));
+            }
+            out
+        };
+        conv.convolve_complex(&mut workspace, &source, &mut potential);
+        let warm = buffers(&mut workspace);
+        let held: usize = warm.iter().map(|b| b.1).sum();
+        assert_eq!(held * 16, conv.workspace_bytes());
+        for _ in 0..3 {
+            conv.convolve_complex(&mut workspace, &source, &mut potential);
+            assert_eq!(buffers(&mut workspace), warm);
+        }
+        assert_eq!(workspace.passes, 4);
     }
 }

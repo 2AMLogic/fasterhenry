@@ -70,6 +70,22 @@
 //! preconditioner or a first iterate, `p = 3`, `k = 6` is about three times
 //! cheaper to set up at `3e-5`.
 //!
+//! # Complex products and reuse
+//!
+//! `L` is real, so `L·(a + i·b) = L·a + i·L·b`, and the real kernel spectrum
+//! lets the two grid sources of a component share one complex convolution.
+//! [`apply_complex_with`](PfftOperator::apply_complex_with) therefore does
+//! one convolution per active component (1, 2 or 3), where two
+//! [`apply`](PfftOperator::apply) calls do 2, 2 or 4, and walks the near
+//! field and the projection tables once for both parts. It keeps its grid and
+//! FFT buffers in a caller-owned [`PfftWorkspace`], so a repeated product
+//! allocates only its result (and what rayon and the OS do internally).
+//! A workspace holds [`workspace_bytes`](PfftOperator::workspace_bytes): one
+//! complex grid per active component plus one, the `N₀` planes in grid
+//! order, the padded grid as columns, and one padded plane per thread.
+//! Nothing is retained in the operator; [`apply`](PfftOperator::apply) uses a
+//! temporary workspace and frees it on return.
+//!
 //! Memory and each [`apply`](PfftOperator::apply) grow linearly with the
 //! number of filaments at a fixed filament density: the projection and the
 //! near field hold a bounded number of entries per filament, and the grid
@@ -153,7 +169,11 @@ mod fft;
 mod grid;
 mod near;
 
+use std::iter::Sum;
+use std::ops::{AddAssign, Mul};
+
 use nalgebra::Vector3;
+use num_complex::Complex64;
 use rayon::prelude::*;
 use thiserror::Error;
 
@@ -268,6 +288,21 @@ pub struct PfftStats {
     pub near_entries: usize,
     /// Approximate heap memory held by the operator, in bytes.
     pub memory_bytes: usize,
+}
+
+/// The reusable grid and FFT buffers of repeated operator products; see
+/// [`PfftOperator::apply_complex_with`].
+///
+/// A new workspace is empty; the first product sizes it, and it grows again
+/// only for a larger operator or thread pool. Each concurrent product needs a
+/// workspace of its own, which the `&mut` borrow enforces.
+#[derive(Debug, Default)]
+pub struct PfftWorkspace {
+    fft: fft::Workspace,
+    /// One complex grid of sources at a time.
+    source: Vec<Complex64>,
+    /// The grid potentials of every convolution pass of one product.
+    potentials: Vec<Complex64>,
 }
 
 /// A matrix-free partial-inductance operator: [`apply`](Self::apply)
@@ -506,62 +541,128 @@ impl PfftOperator {
     ///
     /// If `x.len()` differs from [`len`](Self::len).
     pub fn apply(&self, x: &[f64]) -> Vec<f64> {
-        assert_eq!(
-            x.len(),
-            self.n,
-            "pFFT operator of dimension {} applied to a vector of length {}",
-            self.n,
-            x.len()
-        );
+        self.assert_dimension(x.len());
         let mut y = timed(Stage::NearProduct, || self.near_field(x));
-        let (Some(grid), Some(convolver)) = (&self.grid, &self.convolver) else {
-            return y;
-        };
-        // Grid sources, one per active direction component, convolved two
-        // at a time.
-        let sources: Vec<Vec<f64>> = timed(Stage::Spread, || {
-            self.components
-                .iter()
-                .map(|&c| self.spread(grid.len(), x, c))
-                .collect()
-        });
-        let potentials = timed(Stage::Convolve, || {
-            let mut potentials: Vec<Vec<f64>> = Vec::with_capacity(sources.len());
-            for pair in sources.chunks(2) {
-                let (a, b) = convolver.convolve(&pair[0], pair.get(1).map(Vec::as_slice));
-                potentials.push(a);
-                if pair.len() == 2 {
-                    potentials.push(b);
+        // The components are convolved two at a time, as the real and
+        // imaginary channels of one pass.
+        self.add_far_field(
+            &mut PfftWorkspace::default(),
+            &mut y,
+            self.components.len().div_ceil(2),
+            |pass, i, w| {
+                let channel = |lane: usize| {
+                    self.components
+                        .get(2 * pass + lane)
+                        .map_or(0.0, |&c| w * self.directions[i][c] * x[i])
+                };
+                Complex64::new(channel(0), channel(1))
+            },
+            |pass, i, sum, far| {
+                *far += self.directions[i][self.components[2 * pass]] * sum.re;
+                if let Some(&c) = self.components.get(2 * pass + 1) {
+                    *far += self.directions[i][c] * sum.im;
                 }
-            }
-            potentials
-        });
+            },
+        );
+        y
+    }
+
+    /// `y = L·x` for complex `x`, reusing the buffers of `workspace`.
+    ///
+    /// Equal to [`apply`](Self::apply) of the real and imaginary parts to
+    /// within rounding (not bit for bit), with about half the work: one
+    /// convolution per active direction component. See the
+    /// [module documentation](self#complex-products-and-reuse).
+    ///
+    /// # Panics
+    ///
+    /// If `x.len()` differs from [`len`](Self::len).
+    pub fn apply_complex_with(
+        &self,
+        workspace: &mut PfftWorkspace,
+        x: &[Complex64],
+    ) -> Vec<Complex64> {
+        self.assert_dimension(x.len());
+        let mut y = timed(Stage::NearProductPair, || self.near_field(x));
+        self.add_far_field(
+            workspace,
+            &mut y,
+            self.components.len(),
+            |pass, i, w| {
+                let d = self.directions[i][self.components[pass]];
+                Complex64::new(w * d * x[i].re, w * d * x[i].im)
+            },
+            |pass, i, sum, far| *far += sum * self.directions[i][self.components[pass]],
+        );
+        y
+    }
+
+    fn assert_dimension(&self, len: usize) {
+        assert_eq!(
+            len, self.n,
+            "pFFT operator of dimension {} applied to a vector of length {len}",
+            self.n,
+        );
+    }
+
+    /// Adds the grid part of a product to `y`, in `passes` convolutions of
+    /// two real channels each. `charge(pass, i, w)` is what filament `i`
+    /// deposits on a grid point it has weight `w` on; `collect(pass, i, φ,
+    /// far)` adds the potential `φ` interpolated at filament `i` to its
+    /// far-field sum.
+    fn add_far_field<T>(
+        &self,
+        workspace: &mut PfftWorkspace,
+        y: &mut [T],
+        passes: usize,
+        charge: impl Fn(usize, usize, f64) -> Complex64 + Sync,
+        collect: impl Fn(usize, usize, Complex64, &mut T) + Sync,
+    ) where
+        T: Copy + Default + Send + AddAssign + Mul<f64, Output = T>,
+    {
+        let (Some(grid), Some(convolver)) = (&self.grid, &self.convolver) else {
+            return;
+        };
+        let points = grid.len();
+        let PfftWorkspace {
+            fft,
+            source,
+            potentials,
+        } = workspace;
+        fft::resize(source, points);
+        fft::resize(potentials, passes * points);
+        for (pass, potential) in potentials.chunks_mut(points).enumerate() {
+            timed(Stage::Spread, || {
+                self.spread(source, |i, w| charge(pass, i, w));
+            });
+            timed(Stage::Convolve, || {
+                convolver.convolve_complex(fft, source, potential);
+            });
+        }
         timed(Stage::Interpolate, || {
             y.par_iter_mut()
                 .enumerate()
                 .with_min_len(MIN_ROWS_PER_TASK)
                 .for_each(|(i, yi)| {
                     let range = self.projection_offsets[i]..self.projection_offsets[i + 1];
-                    let mut far = 0.0;
-                    for (&c, phi) in self.components.iter().zip(&potentials) {
-                        let mut sum = 0.0;
+                    let mut far = T::default();
+                    for (pass, phi) in potentials.chunks(points).enumerate() {
+                        let mut sum = Complex64::default();
                         for (&g, &w) in self.projection_index[range.clone()]
                             .iter()
                             .zip(&self.projection_weight[range.clone()])
                         {
                             sum += w * phi[g as usize];
                         }
-                        far += self.directions[i][c] * sum;
+                        collect(pass, i, sum, &mut far);
                     }
-                    *yi += MU0_OVER_4PI * far;
+                    *yi += far * MU0_OVER_4PI;
                 });
         });
-        y
     }
 
-    /// `q_c(g) = Σᵢ Wᵢ_g l̂ᵢ_c xᵢ`.
-    fn spread(&self, points: usize, x: &[f64], c: usize) -> Vec<f64> {
-        let mut q = vec![0.0; points];
+    /// `q(g) = Σᵢ charge(i, Wᵢ_g)` over the filaments with weight on `g`.
+    fn spread(&self, q: &mut [Complex64], charge: impl Fn(usize, f64) -> Complex64 + Sync) {
         q.par_iter_mut()
             .enumerate()
             .with_min_len(16 * MIN_ROWS_PER_TASK)
@@ -570,17 +671,16 @@ impl PfftOperator {
                 *value = self.spread_filament[range.clone()]
                     .iter()
                     .zip(&self.spread_weight[range])
-                    .map(|(&i, &w)| {
-                        let i = i as usize;
-                        w * self.directions[i][c] * x[i]
-                    })
+                    .map(|(&i, &w)| charge(i as usize, w))
                     .sum();
             });
-        q
     }
 
     /// The precorrection product `C·x`.
-    fn near_field(&self, x: &[f64]) -> Vec<f64> {
+    fn near_field<T>(&self, x: &[T]) -> Vec<T>
+    where
+        T: Copy + Send + Sync + Sum + Mul<f64, Output = T>,
+    {
         let near = &self.near;
         (0..self.n)
             .into_par_iter()
@@ -590,10 +690,21 @@ impl PfftOperator {
                 near.columns[range.clone()]
                     .iter()
                     .zip(&near.values[range])
-                    .map(|(&j, &c)| c * x[j as usize])
+                    .map(|(&j, &c)| x[j as usize] * c)
                     .sum()
             })
             .collect()
+    }
+
+    /// Bytes a [`PfftWorkspace`] holds after a
+    /// [`apply_complex_with`](Self::apply_complex_with) on the current rayon
+    /// pool, excluding its small fixed-size bookkeeping.
+    pub fn workspace_bytes(&self) -> usize {
+        let (Some(grid), Some(convolver)) = (&self.grid, &self.convolver) else {
+            return 0;
+        };
+        (self.components.len() + 1) * grid.len() * std::mem::size_of::<Complex64>()
+            + convolver.workspace_bytes()
     }
 
     /// Sizes of the operator.
@@ -772,5 +883,144 @@ mod tests {
         let line = auto_spacing(Vector3::new(2.0, 1e-5, 1e-5), 100.0);
         assert!((line - 0.02).abs() < 1e-9);
         assert_eq!(auto_spacing(Vector3::new(1.0, 0.5, 0.2), 0.5), 1.0);
+    }
+
+    /// Filaments along the first `axes` coordinate axes, so exactly that
+    /// many direction components are active.
+    fn axis_fixture(axes: usize) -> Vec<Filament> {
+        let ends = [
+            ([0.0, 0.0, 0.0], [1e-3, 0.0, 0.0]),
+            ([0.2e-3, 0.1e-3, 0.0], [0.2e-3, 0.9e-3, 0.0]),
+            ([0.7e-3, 0.3e-3, 0.0], [0.7e-3, 0.3e-3, 0.4e-3]),
+        ];
+        let mut filaments = Vec::new();
+        for (a, b) in &ends[..axes] {
+            let segment = Segment::new(
+                Node::new(a[0], a[1], a[2]),
+                Node::new(b[0], b[1], b[2]),
+                20e-6,
+                10e-6,
+                5.8e7,
+            );
+            filaments.extend(crate::discretize(&segment, 4, 3).unwrap());
+        }
+        filaments
+    }
+
+    /// Mixed-sign, unequal real and imaginary sources.
+    fn complex_input(n: usize, seed: usize) -> Vec<Complex64> {
+        (0..n)
+            .map(|i| {
+                Complex64::new(
+                    ((i * 37 + seed) % 11) as f64 - 5.0,
+                    (((i * 13 + seed) % 7) as f64 - 2.5) * 1e-2,
+                )
+            })
+            .collect()
+    }
+
+    /// The paired product against two independent real products.
+    fn check_pair(op: &PfftOperator, workspace: &mut PfftWorkspace, x: &[Complex64]) {
+        let re = op.apply(&x.iter().map(|z| z.re).collect::<Vec<_>>());
+        let im = op.apply(&x.iter().map(|z| z.im).collect::<Vec<_>>());
+        let y = op.apply_complex_with(workspace, x);
+        assert_eq!(y.len(), x.len());
+        let norm = |v: &[f64]| v.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let difference = |channel: fn(&Complex64) -> f64, want: &[f64]| {
+            let d: Vec<f64> = y.iter().zip(want).map(|(y, w)| channel(y) - w).collect();
+            norm(&d)
+        };
+        let combined = norm(&re).hypot(norm(&im));
+        if combined == 0.0 {
+            assert!(y.iter().all(|y| y.re == 0.0 && y.im == 0.0));
+            return;
+        }
+        for (error, reference) in [
+            (difference(|z| z.re, &re), norm(&re)),
+            (difference(|z| z.im, &im), norm(&im)),
+        ] {
+            // A zero channel is measured against the pair.
+            let reference = if reference == 0.0 {
+                combined
+            } else {
+                reference
+            };
+            assert!(error <= 1e-13 * reference, "{error:e} vs {reference:e}");
+        }
+    }
+
+    #[test]
+    fn paired_product_equals_two_real_products() {
+        // One workspace across operators of different sizes.
+        let mut workspace = PfftWorkspace::default();
+        for axes in [3, 1, 2, 3] {
+            let op = PfftOperator::new(&axis_fixture(axes), &PfftParams::default()).unwrap();
+            assert_eq!(op.components.len(), axes);
+            let x = complex_input(op.len(), 0);
+            let real_only: Vec<_> = x.iter().map(|z| Complex64::new(z.re, 0.0)).collect();
+            let imaginary_only: Vec<_> = x.iter().map(|z| Complex64::new(0.0, z.im)).collect();
+            let zero = vec![Complex64::default(); op.len()];
+            for x in [&x, &real_only, &zero, &imaginary_only, &x] {
+                let before = workspace.fft.passes;
+                check_pair(&op, &mut workspace, x);
+                // One pass per component, both channels together.
+                assert_eq!(workspace.fft.passes - before, axes);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_paired_products_reuse_the_workspace() {
+        let op = PfftOperator::new(&axis_fixture(3), &PfftParams::default()).unwrap();
+        let mut workspace = PfftWorkspace::default();
+        let buffers = |w: &PfftWorkspace| {
+            [
+                (w.source.as_ptr(), w.source.capacity()),
+                (w.potentials.as_ptr(), w.potentials.capacity()),
+            ]
+        };
+        op.apply_complex_with(&mut workspace, &complex_input(op.len(), 0));
+        let warm = buffers(&workspace);
+        let grid_bytes = 16 * (warm[0].1 + warm[1].1);
+        let convolver = op.convolver.as_ref().unwrap();
+        assert_eq!(
+            op.workspace_bytes(),
+            grid_bytes + convolver.workspace_bytes()
+        );
+        for seed in 1..4 {
+            op.apply_complex_with(&mut workspace, &complex_input(op.len(), seed));
+            assert_eq!(buffers(&workspace), warm);
+        }
+    }
+
+    #[test]
+    fn concurrent_products_on_a_shared_operator_match_serial_ones() {
+        let op = PfftOperator::new(&axis_fixture(3), &PfftParams::default()).unwrap();
+        let inputs: Vec<_> = (0..16).map(|seed| complex_input(op.len(), seed)).collect();
+        let serial: Vec<_> = inputs
+            .iter()
+            .map(|x| op.apply_complex_with(&mut PfftWorkspace::default(), x))
+            .collect();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        for _ in 0..3 {
+            let concurrent: Vec<_> = pool.install(|| {
+                inputs
+                    .par_iter()
+                    .map_init(PfftWorkspace::default, |w, x| op.apply_complex_with(w, x))
+                    .collect()
+            });
+            assert_eq!(concurrent, serial);
+        }
+    }
+
+    #[test]
+    fn empty_operator_takes_empty_complex_vectors() {
+        let op = PfftOperator::new(&[], &PfftParams::default()).unwrap();
+        let mut workspace = PfftWorkspace::default();
+        assert!(op.apply_complex_with(&mut workspace, &[]).is_empty());
+        assert_eq!(op.workspace_bytes(), 0);
     }
 }

@@ -15,9 +15,12 @@
 //!
 //! # Attribution
 //!
+//! Operator products are counted in real-product equivalents: the paired
+//! complex product of the AC solve, one application of `L` to the real and
+//! imaginary parts together, counts as two.
+//!
 //! Each region is recorded as a wall-clock interval. With more than one
-//! thread the real and imaginary operator products run concurrently, so
-//! intervals overlap; every instant is split equally between the intervals
+//! thread, concurrent work (frequencies of a sweep) overlaps; every instant is split equally between the intervals
 //! open at it. The rows therefore add up to no more than the wall time, and
 //! the time no interval covers is the remainder row. A thread waiting inside
 //! one region may steal another region's work, so on many threads a row is a
@@ -155,7 +158,7 @@ struct Run {
     wall: f64,
     /// Attributed seconds, by row and then by phase.
     seconds: [[f64; 3]; ROWS.len()],
-    /// Operator products counted in the run, by phase.
+    /// Real operator-product equivalents in the run, by phase.
     products: [usize; 3],
     iterations: usize,
     z: DMatrix<Complex64>,
@@ -211,17 +214,20 @@ fn profile_run(
     let mut seconds = [[0.0; 3]; ROWS.len()];
     let mut products = [0; 3];
     for (interval, share) in intervals.iter().zip(shares(&spans)) {
-        let row = ROWS
-            .iter()
-            .position(|r| r.0 == interval.stage)
-            .expect("a row");
+        // A paired product shares the real product's row and counts twice.
+        let (stage, count) = match interval.stage {
+            Stage::NearProduct => (Stage::NearProduct, 1),
+            Stage::NearProductPair => (Stage::NearProduct, 2),
+            stage => (stage, 0),
+        };
+        let row = ROWS.iter().position(|r| r.0 == stage).expect("a row");
         let phase = PHASES
             .iter()
             .position(|&p| p == interval.phase)
             .expect("a phase");
         seconds[row][phase] += share;
         // Every operator product has exactly one near-field product.
-        products[phase] += usize::from(interval.stage == Stage::NearProduct);
+        products[phase] += count;
     }
     Run {
         wall,
@@ -272,7 +278,7 @@ fn table(bars: usize, threads: usize, runs: &[Run]) -> String {
     let mut out = format!(
         "\n#### {filaments} filaments ({bars} bars), {threads} thread(s), {} repeats\n\n\
          Wall {wall:.2} s ({low:.2}–{high:.2}); {} GMRES iterations; {products} operator \
-         products ({} set-up, {} residual, {} in iterations).\n\n\
+         products ({} set-up, {} residual, {} in iterations; a paired complex product counts as two).\n\n\
          | stage | set-up s | residual s | iterations s | total s (min–max) | % of wall |\n\
          |---|---|---|---|---|---|\n",
         runs.len(),
@@ -355,6 +361,50 @@ fn solve_stage_profile() {
                 assert_eq!(run.z, runs[0].z);
             }
         }
+    }
+}
+
+/// Impedance and current extraction send every AC product down the paired
+/// path, with one convolution per active direction component.
+#[test]
+fn ac_solves_use_one_convolution_per_component_and_product() {
+    let recorder = Arc::new(Recorder {
+        phase: Mutex::new(Phase::Setup),
+        samples: Mutex::default(),
+    });
+    let installed = Arc::clone(&recorder);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .start_handler(move |_| RECORDER.with(|r| *r.borrow_mut() = Some(Arc::clone(&installed))))
+        .build()
+        .expect("thread pool");
+    let (geometry, port) = meander::meander(4);
+    let system = IterativeSystem::assemble(
+        &geometry,
+        &[port],
+        &Discretization::uniform(2, 2),
+        &IterativeParams::default(),
+    )
+    .expect("assemble");
+    let impedance = || {
+        system.impedance(FREQUENCY_HZ).expect("impedance");
+    };
+    let currents = || {
+        system
+            .currents(FREQUENCY_HZ, &[Complex64::new(1.0, 0.0)])
+            .expect("currents");
+    };
+    let solves: [&(dyn Fn() + Sync); 2] = [&impedance, &currents];
+    for solve in solves {
+        pool.install(solve);
+        let intervals = std::mem::take(&mut *lock(&recorder.samples)).intervals;
+        let [real, paired, convolutions] =
+            [Stage::NearProduct, Stage::NearProductPair, Stage::Convolve]
+                .map(|stage| intervals.iter().filter(|i| i.stage == stage).count());
+        assert_eq!(real, 0);
+        assert!(paired > 0);
+        // The meander carries current along x and y.
+        assert_eq!(convolutions, 2 * paired);
     }
 }
 
