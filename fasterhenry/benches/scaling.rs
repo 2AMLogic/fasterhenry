@@ -21,12 +21,11 @@
 //!
 //! Memory is reported two ways per size:
 //!
-//! * **model** — what the path must hold by construction, and so is
-//!   machine-independent: `8n²` bytes for the dense `L` plus `16m²` twice
-//!   for the complex internal-loop block it factorizes (the block, and the
-//!   copy `lu_solve` factorizes), against `PfftStats::memory_bytes` plus
-//!   GMRES's `restart + 1` Krylov vectors and the transient FFT work
-//!   buffers;
+//! * **model** — the dense path counts `8n²` bytes for `L` plus `16m²`
+//!   twice for the complex internal-loop block and its factorization copy.
+//!   The iterative path counts `PfftStats::memory_bytes` plus the sweep's
+//!   estimate for one solve on the current Rayon pool, including the Krylov
+//!   and branch work vectors and a fresh pFFT workspace.
 //! * **peak RSS** — the process high-water mark around each measurement
 //!   (Linux only, read from `/proc/self/status` after resetting the mark
 //!   through `/proc/self/clear_refs`; omitted elsewhere). It is a whole-

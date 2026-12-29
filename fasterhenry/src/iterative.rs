@@ -376,6 +376,15 @@ impl IterativeSystem {
         )
     }
 
+    /// Estimated working bytes per concurrent AC solve on the current Rayon
+    /// pool. The sweep budgets for the Krylov basis and work vectors, branch
+    /// vectors, and one fresh pFFT workspace. The shared operator is separate.
+    pub fn solve_workspace_bytes(&self) -> usize {
+        (self.gmres.restart + 4) * self.counts.internal_meshes * 16
+            + 8 * self.counts.filaments * 8
+            + self.operator.workspace_bytes()
+    }
+
     /// `Z(ω)` at every one of `frequencies` (hertz), with provenance; the
     /// iterative counterpart of [`MeshSystem::sweep`](crate::MeshSystem::sweep).
     ///
@@ -390,12 +399,7 @@ impl IterativeSystem {
     /// As [`impedance`](Self::impedance); the first failing frequency in list
     /// order is reported.
     pub fn sweep(&self, frequencies: &[f64]) -> Result<SweepResult, SolveError> {
-        // Krylov basis and work vectors, branch vectors, and the one pFFT
-        // workspace each solve owns.
-        let bytes_per_solve = (self.gmres.restart + 4) * self.counts.internal_meshes * 16
-            + 8 * self.counts.filaments * 8
-            + self.operator.workspace_bytes();
-        let concurrent = (SWEEP_MEMORY_BUDGET_BYTES / bytes_per_solve.max(1)).max(1);
+        let concurrent = (SWEEP_MEMORY_BUDGET_BYTES / self.solve_workspace_bytes().max(1)).max(1);
         FrequencySweep::new(frequencies)?.evaluate(
             &self.ports,
             self.counts,

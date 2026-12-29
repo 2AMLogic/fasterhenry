@@ -158,7 +158,10 @@ one path to the other.
 - **Memory**: *model* is what each path must hold by construction (`8n²`
   for `L` plus `16m²` twice for the complex `m × m` internal-loop block it
   factorizes, against `PfftStats::memory_bytes` plus GMRES's `restart + 1`
-  Krylov vectors and the transient FFT buffers) — machine-independent.
+  Krylov vectors and four padded complex grids in this historical table).
+  The scaling bench and smoke test now use the sweep's per-solve estimate,
+  which includes Krylov and branch work vectors and a fresh pFFT workspace
+  sized for the current Rayon pool.
   *peak* is the process high-water mark (`VmHWM`) around each measurement.
 
 | filaments | loops | dense s | dense model | dense peak | iterative s | iterative model | iterative peak | GMRES its |
@@ -572,10 +575,13 @@ variants, whose allocations differ before and after. With
 sides, three alternating rounds gave 218, 214, 202 ms before and 201, 204, 205
 ms after at 29 928 filaments, and 71, 75, 76 against 74, 70, 65 ms at 9800.
 
-**Memory.** A workspace holds, and a sweep budgets per concurrent solve, 151,
-454 and 38 MB on one thread and 152, 456 and 40 MB on eight for the three
-workloads; the operator retains none of it. Allocations of 64 KiB or more per
-complex product, counted by the harness's allocator:
+**Memory.** At `4584067`, fresh workspaces for the three workloads used 151,
+454 and 38 MB on one thread and 152, 456 and 40 MB on eight. Plane transposes
+now borrow the padded column buffer during both plane passes, and each
+component's potentials overwrite its sources. The sweep uses
+`PfftOperator::workspace_bytes()` for each fresh workspace on its Rayon pool.
+A reused workspace retains each buffer's largest capacity until dropped.
+The harness counted these allocations of 64 KiB or more per complex product:
 
 | workload, one thread | two real `apply`, before | paired, after (warmed up) |
 |---|---|---|

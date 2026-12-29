@@ -80,9 +80,11 @@
 //! field and the projection tables once for both parts. It keeps its grid and
 //! FFT buffers in a caller-owned [`PfftWorkspace`], so a repeated product
 //! allocates only its result (and what rayon and the OS do internally).
-//! A workspace holds [`workspace_bytes`](PfftOperator::workspace_bytes): one
-//! complex grid per active component plus one, the `N₀` planes in grid
-//! order, the padded grid as columns, and one padded plane per thread.
+//! [`workspace_bytes`](PfftOperator::workspace_bytes) sizes a fresh paired
+//! product's buffers on the current pool. These are one complex grid per
+//! active component, the `N₀` planes in grid order, the padded grid as
+//! columns, and scratch for the parallel 1-D FFTs.
+//! The plane transposes reuse column storage.
 //! Nothing is retained in the operator; [`apply`](PfftOperator::apply) uses a
 //! temporary workspace and frees it on return.
 //!
@@ -293,15 +295,14 @@ pub struct PfftStats {
 /// The reusable grid and FFT buffers of repeated operator products; see
 /// [`PfftOperator::apply_complex_with`].
 ///
-/// A new workspace is empty; the first product sizes it, and it grows again
-/// only for a larger operator or thread pool. Each concurrent product needs a
-/// workspace of its own, which the `&mut` borrow enforces.
+/// The first nonempty product sizes the buffers. Each retains its largest
+/// capacity across calls, including calls with smaller or empty operators
+/// or different Rayon pools. Dropping the workspace releases the buffers.
+/// Each concurrent product borrows its own workspace exclusively.
 #[derive(Debug, Default)]
 pub struct PfftWorkspace {
     fft: fft::Workspace,
-    /// One complex grid of sources at a time.
-    source: Vec<Complex64>,
-    /// The grid potentials of every convolution pass of one product.
+    /// One grid per pass. Its sources are replaced by their potentials.
     potentials: Vec<Complex64>,
 }
 
@@ -624,19 +625,14 @@ impl PfftOperator {
             return;
         };
         let points = grid.len();
-        let PfftWorkspace {
-            fft,
-            source,
-            potentials,
-        } = workspace;
-        fft::resize(source, points);
+        let PfftWorkspace { fft, potentials } = workspace;
         fft::resize(potentials, passes * points);
         for (pass, potential) in potentials.chunks_mut(points).enumerate() {
             timed(Stage::Spread, || {
-                self.spread(source, |i, w| charge(pass, i, w));
+                self.spread(potential, |i, w| charge(pass, i, w));
             });
             timed(Stage::Convolve, || {
-                convolver.convolve_complex(fft, source, potential);
+                convolver.convolve_complex(fft, potential);
             });
         }
         timed(Stage::Interpolate, || {
@@ -696,14 +692,16 @@ impl PfftOperator {
             .collect()
     }
 
-    /// Bytes a [`PfftWorkspace`] holds after a
-    /// [`apply_complex_with`](Self::apply_complex_with) on the current rayon
-    /// pool, excluding its small fixed-size bookkeeping.
+    /// Bytes of numerical buffers a fresh [`PfftWorkspace`] needs for
+    /// [`apply_complex_with`](Self::apply_complex_with) on the current Rayon
+    /// pool. This excludes the returned vector and allocation bookkeeping.
+    /// A reused workspace can retain larger buffers from earlier calls until
+    /// it is dropped, even when this operator is empty and reports zero.
     pub fn workspace_bytes(&self) -> usize {
         let (Some(grid), Some(convolver)) = (&self.grid, &self.convolver) else {
             return 0;
         };
-        (self.components.len() + 1) * grid.len() * std::mem::size_of::<Complex64>()
+        self.components.len() * grid.len() * std::mem::size_of::<Complex64>()
             + convolver.workspace_bytes()
     }
 
@@ -973,15 +971,10 @@ mod tests {
     fn repeated_paired_products_reuse_the_workspace() {
         let op = PfftOperator::new(&axis_fixture(3), &PfftParams::default()).unwrap();
         let mut workspace = PfftWorkspace::default();
-        let buffers = |w: &PfftWorkspace| {
-            [
-                (w.source.as_ptr(), w.source.capacity()),
-                (w.potentials.as_ptr(), w.potentials.capacity()),
-            ]
-        };
+        let grid_buffer = |w: &PfftWorkspace| (w.potentials.as_ptr(), w.potentials.capacity());
         op.apply_complex_with(&mut workspace, &complex_input(op.len(), 0));
-        let warm = buffers(&workspace);
-        let grid_bytes = 16 * (warm[0].1 + warm[1].1);
+        let warm = grid_buffer(&workspace);
+        let grid_bytes = std::mem::size_of::<Complex64>() * warm.1;
         let convolver = op.convolver.as_ref().unwrap();
         assert_eq!(
             op.workspace_bytes(),
@@ -989,7 +982,7 @@ mod tests {
         );
         for seed in 1..4 {
             op.apply_complex_with(&mut workspace, &complex_input(op.len(), seed));
-            assert_eq!(buffers(&workspace), warm);
+            assert_eq!(grid_buffer(&workspace), warm);
         }
     }
 
@@ -1022,5 +1015,12 @@ mod tests {
         let mut workspace = PfftWorkspace::default();
         assert!(op.apply_complex_with(&mut workspace, &[]).is_empty());
         assert_eq!(op.workspace_bytes(), 0);
+
+        let populated = PfftOperator::new(&axis_fixture(1), &PfftParams::default()).unwrap();
+        populated.apply_complex_with(&mut workspace, &complex_input(populated.len(), 0));
+        let capacity = workspace.potentials.capacity();
+        assert!(capacity > 0);
+        assert!(op.apply_complex_with(&mut workspace, &[]).is_empty());
+        assert_eq!(workspace.potentials.capacity(), capacity);
     }
 }
