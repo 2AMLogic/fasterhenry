@@ -240,7 +240,7 @@ def benchmarks_body(md):
     o.append('<h2>Scaling: dense vs pFFT + GMRES</h2>')
     o.append('<figure class="chartfig">' + charts.both_layouts(
                  lambda layout, uid: scaling_svg(pts, markers, layout, False, uid), "scaling") +
-             '<figcaption>Wall clock of <code>assemble</code> + one-frequency <code>sweep</code>, single thread. '
+             '<figcaption>Wall clock of assembly plus one 1 MHz solve, single thread. '
              'The dense arm stops at its default size cap; the table is the data.</figcaption></figure>')
     o.append('<details><summary>Scaling table</summary>')
     for hd, rows in tables(scaling):

@@ -152,9 +152,9 @@ one path to the other.
   is charged for the problem's size and not for its aspect ratio (module
   docs in `benches/scaling.rs` explain why the serpentine of
   `benches/support.rs` is the wrong fixture for this).
-- **Timed**: `assemble` + `sweep(&[1 MHz])`, end to end, so that set-up
-  (the dense `O(n²)` assembly, the pFFT operator's construction) is counted
-  with the solve. The report times the total only, not the stages.
+- **Timed**: assembly plus one 1 MHz solve, end to end (`MeshSystem::assemble`
+  + `sweep`; `IterativeSystem::assemble` + `solve`), so that set-up (the dense
+  `O(n²)` assembly, the pFFT operator's construction) is counted with the solve. The report times the total only, not the stages.
 - **Memory**: *model* is what each path must hold by construction (`8n²`
   for `L` plus `16m²` twice for the complex `m × m` internal-loop block it
   factorizes, against `PfftStats::memory_bytes` plus
@@ -195,8 +195,9 @@ Reading it honestly:
   median is the lower one at every size measured. At 960 filaments the margin
   is within the repeat spread (0.42–0.54 s against 0.53–0.54 s), so the two
   paths are level there. No smaller size was measured.
-  From 2 400 filaments up the iterative path is ahead in every run: 3.1× at
-  2 400, 8.5× at 4 760 and 29× at 9 800 (medians).
+  In the paired measurements from 2 400 through 9 800 filaments the iterative
+  path is ahead in every run: 3.1× at 2 400, 8.5× at 4 760 and 29× at 9 800
+  (medians).
 - **Time grows superquadratically on the dense arm and about linearly on
   the iterative one.** Doubling the dense problem (2 400 → 4 760 → 9 800)
   multiplies its time by 5.5 then 7.3. Tripling the iterative problem
@@ -345,7 +346,7 @@ and the smoke test verifies bit-identical impedance with the recorder
 enabled.
 
 Since #565 an AC solve applies `L` to the real and imaginary parts in one
-paired product (see [below](#paired-complex-products-565-merged-2026-12-29)) rather than two
+paired product (see [below](#paired-complex-products-565)) rather than two
 concurrent ones. The profile counts it as two operator products, so the
 counts above still read the same.
 
@@ -561,9 +562,9 @@ rustc 1.99.0, on a shared host at a load average of 61–67) ran 48–70 %
 longer per size with wider spreads, and ranked the same two stages first with
 shares within 4 percentage points of these. These tables replace it.
 
-#### Paired complex products (#565, merged 2026-12-29)
+#### Paired complex products (#565)
 
-The six tables above predate #565, which made each complex product of the AC
+The six tables above predate #565 (merged 2026-12-29), which made each complex product of the AC
 solve one paired convolution per active direction component (instead of the
 two real products' 2, 2 or 4 passes for 1, 2 or 3 components), walk the near
 field and projection tables once for both parts, keep the grid and FFT buffers

@@ -174,7 +174,7 @@ pub const MODAL_CROSSOVER_FREQUENCIES: usize = 16;
 /// and factorizes the complex internal-loop block (`16m²` bytes for `m`
 /// internal loops, twice over while it does), so its working set grows
 /// quadratically where the pFFT operator and GMRES's Krylov basis grow
-/// linearly. Measured end to end — assembly plus a one-frequency sweep, by
+/// linearly. Measured end to end — assembly plus one 1 MHz solve, by
 /// `fasterhenry/benches/scaling.rs`, on the square-meander fixture, one
 /// thread; hardware, date and the full table in `docs/benchmarks.md`.
 /// Measured 2026-12-29 on an AWS `m6i.4xlarge`, median of three runs:
@@ -189,19 +189,17 @@ pub const MODAL_CROSSOVER_FREQUENCIES: usize = 16;
 /// | 99 224 | not attempted | 47.6 s | 256 GB |
 ///
 /// The two paths are level at 960 filaments (within the repeat spread) and the
-/// iterative one is faster from 2 400 up, so the table does not bracket a
-/// wall-clock crossover. This threshold deliberately sits well above it: it
-/// marks where the dense path stops being *tractable*, not where it stops
-/// being fastest. The dense path evaluates every pair exactly, while the
-/// iterative one approximates the far field (about `1e-6` on `L·x`, under
-/// `1e-4` on `Z`), and its advantage is geometry-dependent — a set with a few
-/// filaments much longer than the rest drives the pFFT grid spacing down and
-/// its projection cost up, moving the crossover to larger sizes. Staying dense
-/// to 10 000 filaments keeps the exact path for every problem where it is
-/// affordable on any geometry (its working set is still a couple of gigabytes
-/// there; at 29 928 filaments it is 23 GB). The price of that conservatism is
-/// visible in the table — a default run at 9 800 filaments is the slow column —
-/// and one flag wide: `--solver iterative` takes the other path at any size.
+/// iterative one is faster in the paired measurements from 2 400 through 9 800,
+/// so the table does not bracket a wall-clock crossover. The 10 000 handover is
+/// a memory and accuracy choice, not a speed one. The dense path evaluates every
+/// pair exactly, while the iterative one approximates the far field (about
+/// `1e-6` on `L·x`, under `1e-4` on `Z`), and its speed is geometry-dependent —
+/// a set with a few filaments much longer than the rest drives the pFFT grid
+/// spacing down and its projection cost up. Staying dense to 10 000 filaments
+/// keeps the exact path while its working set is still a couple of gigabytes;
+/// at 29 928 filaments it is 23 GB. The price is visible in the table — a
+/// default run at 9 800 filaments is the slow column — and one flag wide:
+/// `--solver iterative` takes the other path at any size.
 ///
 /// It is a default for callers that do not want to choose
 /// ([`SolverChoice::Auto`]), never a limit: [`SolverChoice::Dense`] and

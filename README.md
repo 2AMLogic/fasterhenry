@@ -97,7 +97,7 @@ over: a precorrected-FFT operator (#42) under GMRES (#43), linear in
 memory and near-linear in time.
 
 Measured on one machine (AWS `m6i.4xlarge`, one thread, 2026-12-29) over
-assembly plus a one-frequency sweep of a square-meander fixture, dense
+assembly plus one 1 MHz solve of a square-meander fixture, dense
 against pFFT + GMRES, median of three runs — full table, method and caveats in
 [`docs/benchmarks.md`](docs/benchmarks.md#scaling-dense-vs-pfft--gmres-and-where-the-default-switches):
 
@@ -113,12 +113,12 @@ GMRES converges in 5 iterations at every size, and `Z(ω)` is reproducible
 run to run and thread-count to thread-count.
 
 On this fixture the two paths are level at about 1 000 filaments (within the
-run-to-run spread) and the matrix-free one is faster from 2 400 up; no smaller
-size was measured, so the crossover itself is not bracketed. The **default**
-switches at `fasterhenry::DENSE_PATH_MAX_FILAMENTS` = 10 000: the dense
-path is exact where the matrix-free one approximates the far field
-(`< 1e-4` on `Z`), so the handover is placed where dense stops being
-affordable on any geometry rather than where it stops being fastest.
+run-to-run spread) and the matrix-free one is faster in the paired measurements
+from 2 400 through 9 800; no smaller size was measured, so the crossover itself
+is not bracketed. The **default** switches at
+`fasterhenry::DENSE_PATH_MAX_FILAMENTS` = 10 000, a memory and accuracy choice:
+the dense path is exact where the matrix-free one approximates the far field
+(`< 1e-4` on `Z`), and its working set is still a couple of gigabytes there.
 `--solver dense` / `--solver iterative` (library: `SolverChoice`) force
 either path at any size, and the CLI says on stderr when a run leaves the
 dense path.
