@@ -280,6 +280,21 @@ pub enum BroadbandError {
         /// Its smallest scaled eigenvalue.
         smallest: f64,
     },
+    /// A diagonal entry of the circuit's `R` or `L` is negative or not
+    /// finite, so it is not returned and no coupling can be bounded by it. An
+    /// approximate inductance operator can produce a negative self inductance.
+    #[error(
+        "the circuit's {matrix} matrix has the diagonal entry {value:e} at index {index}, \
+         not a finite number >= 0, so it is not returned"
+    )]
+    InvalidDiagonal {
+        /// Which matrix.
+        matrix: &'static str,
+        /// The row and column, ports first.
+        index: usize,
+        /// The entry.
+        value: f64,
+    },
     /// A reference solve failed.
     #[error(transparent)]
     Solve(#[from] SolveError),
@@ -291,7 +306,10 @@ impl ModalReduction<'_> {
     pub fn mode_circuit(&self) -> ModeCircuit {
         let system = self.system;
         let modes = Modes::of(self);
-        modes.keep(&system.l_pp, &vec![true; modes.time_constants.len()])
+        // With every mode kept the port inductance is `L_pp` itself.
+        modes
+            .keep(&system.l_pp, &vec![true; modes.time_constants.len()])
+            .expect("the dense partial self inductances are not negative")
     }
 }
 
@@ -355,7 +373,13 @@ impl Modes {
     /// The circuit with the modes marked in `kept`, the rest condensed into
     /// the port terms. `R'` is built up from the DC resistance, which rounds
     /// at the level of the result rather than of the cancelled terms.
-    fn keep(&self, l_pp: &DMatrix<f64>, kept: &[bool]) -> ModeCircuit {
+    ///
+    /// # Errors
+    ///
+    /// [`BroadbandError::InvalidDiagonal`] if a port's self inductance, after
+    /// condensation, is negative or not finite: the coupling bounds are its
+    /// square roots.
+    fn keep(&self, l_pp: &DMatrix<f64>, kept: &[bool]) -> Result<ModeCircuit, BroadbandError> {
         let p = l_pp.nrows();
         let mut r = self.dc_resistance.clone();
         let mut l = l_pp.clone();
@@ -374,6 +398,7 @@ impl Modes {
             }
         }
         let l = (&l + l.transpose()) * 0.5;
+        check_diagonal("inductance", &l)?;
         let rows: Vec<usize> = (0..kept.len()).filter(|&i| kept[i]).collect();
         let time_constants: Vec<f64> = rows.iter().map(|&i| self.time_constants[i]).collect();
         let u = DMatrix::from_fn(rows.len(), p, |a, j| self.u[(rows[a], j)]);
@@ -393,28 +418,28 @@ impl Modes {
                 l[(j, k)].clamp(-bound, bound)
             }
         });
-        ModeCircuit {
+        Ok(ModeCircuit {
             port_resistance: r,
             port_inductance: l,
             time_constants,
             coupling_resistance: u,
             coupling_inductance: w,
-        }
+        })
     }
 
-    /// Chooses the modes `samples` need: greedily leaves out, smallest
-    /// first, every mode whose addition to those already out keeps the
-    /// error `Σ_out −ω² vᵢ vᵢᵀ / (1 + jωλᵢ)` within `tolerance` at every
-    /// sample. A zero tolerance keeps everything.
-    fn choose(&self, samples: &[Sample], tolerance: f64) -> Vec<bool> {
+    /// Chooses the modes the samples behind `scales` need: greedily leaves
+    /// out, smallest first, every mode whose addition to those already out
+    /// keeps the error `Σ_out −ω² vᵢ vᵢᵀ / (1 + jωλᵢ)` within `tolerance` at
+    /// every sample. A zero tolerance keeps everything.
+    fn choose(&self, scales: &[Scale], tolerance: f64) -> Vec<bool> {
         let m = self.time_constants.len();
         let p = self.u.ncols();
         let mut kept = vec![true; m];
         if tolerance == 0.0 {
             return kept;
         }
-        let term = |i: usize, sample: &Sample, j: usize, k: usize| {
-            let omega = TAU * sample.frequency;
+        let term = |i: usize, scale: &Scale, j: usize, k: usize| {
+            let omega = TAU * scale.frequency;
             let lambda = self.time_constants[i];
             let v = |j: usize| omega * (self.w[(i, j)] - lambda * self.u[(i, j)]);
             -Complex::new(1.0, omega * lambda).inv() * (v(j) * v(k))
@@ -422,10 +447,10 @@ impl Modes {
         let size: Vec<f64> = (0..m)
             .map(|i| {
                 let mut largest = 0.0_f64;
-                for sample in samples {
+                for scale in scales {
                     for j in 0..p {
                         // A rank-one term: its largest scaled entry is diagonal.
-                        largest = largest.max(term(i, sample, j, j).norm() / sample.scale(j, j));
+                        largest = largest.max(term(i, scale, j, j).norm() / scale.entry(j, j));
                     }
                 }
                 largest
@@ -433,24 +458,69 @@ impl Modes {
             .collect();
         let mut order: Vec<usize> = (0..m).collect();
         order.sort_by(|&a, &b| size[a].total_cmp(&size[b]));
-        let mut total: Vec<Complex<f64>> = vec![Complex::ZERO; samples.len() * p * p];
-        let mut trial = total.clone();
+        // The terms are symmetric: the upper triangle is enough.
+        let entries: Vec<(usize, usize)> =
+            (0..p).flat_map(|j| (j..p).map(move |k| (j, k))).collect();
+        // The error of the modes left out so far, sample by sample; not
+        // allocated unless some mode is small enough to leave out.
+        let mut total: Vec<Complex<f64>> = Vec::new();
         for i in order {
-            let fits = size[i] <= 2.0 * tolerance
-                && samples.iter().enumerate().all(|(s, sample)| {
-                    (0..p * p).all(|e| {
-                        let (j, k) = (e / p, e % p);
-                        let at = s * p * p + e;
-                        trial[at] = total[at] + term(i, sample, j, k);
-                        trial[at].norm() <= tolerance * sample.scale(j, k)
+            // Also false for a NaN size.
+            let small = size[i] <= 2.0 * tolerance;
+            if !small {
+                continue;
+            }
+            total.resize(scales.len() * entries.len(), Complex::ZERO);
+            let fits = scales
+                .iter()
+                .zip(total.chunks(entries.len()))
+                .all(|(scale, total)| {
+                    entries.iter().zip(total).all(|(&(j, k), &total)| {
+                        (total + term(i, scale, j, k)).norm() <= tolerance * scale.entry(j, k)
                     })
                 });
             if fits {
-                total.copy_from_slice(&trial);
+                for (scale, total) in scales.iter().zip(total.chunks_mut(entries.len())) {
+                    for (&(j, k), total) in entries.iter().zip(total) {
+                        *total += term(i, scale, j, k);
+                    }
+                }
                 kept[i] = false;
             }
         }
         kept
+    }
+}
+
+/// Errors unless every diagonal entry of `matrix` is a finite number `>= 0`.
+fn check_diagonal(name: &'static str, matrix: &DMatrix<f64>) -> Result<(), BroadbandError> {
+    match matrix
+        .diagonal()
+        .iter()
+        .enumerate()
+        .find(|(_, &value)| !(value >= 0.0 && value.is_finite()))
+    {
+        Some((index, &value)) => Err(BroadbandError::InvalidDiagonal {
+            matrix: name,
+            index,
+            value,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// A frequency and the driving-point magnitudes `|Z_jj|` of the reference
+/// there: all that the error measure takes from it, in `p` rather than `p²`
+/// numbers a sample.
+struct Scale {
+    frequency: f64,
+    driving_points: Vec<f64>,
+}
+
+impl Scale {
+    /// `√(|Z_jj| |Z_kk|)`, the scale of entry `(j, k)`.
+    fn entry(&self, j: usize, k: usize) -> f64 {
+        (self.driving_points[j] * self.driving_points[k]).sqrt()
     }
 }
 
@@ -461,18 +531,22 @@ struct Sample {
 }
 
 impl Sample {
-    /// `√(|Z_jj| |Z_kk|)`, the scale of entry `(j, k)`.
-    fn scale(&self, j: usize, k: usize) -> f64 {
-        (self.z[(j, j)].norm() * self.z[(k, k)].norm()).sqrt()
+    /// The scales of the error measure here.
+    fn scale(&self) -> Scale {
+        Scale {
+            frequency: self.frequency,
+            driving_points: self.z.diagonal().iter().map(|z| z.norm()).collect(),
+        }
     }
 
     /// The error of `circuit` here.
     fn error(&self, circuit: &ModeCircuit) -> f64 {
         let z = circuit.impedance(self.frequency);
+        let scale = self.scale();
         let mut largest = 0.0_f64;
         for k in 0..circuit.ports() {
             for j in 0..circuit.ports() {
-                let error = (z[(j, k)] - self.z[(j, k)]).norm() / self.scale(j, k);
+                let error = (z[(j, k)] - self.z[(j, k)]).norm() / scale.entry(j, k);
                 // `max` would drop a NaN.
                 largest = if error.is_nan() {
                     f64::INFINITY
@@ -489,7 +563,9 @@ impl Sample {
 /// decade; `offset` in `[0, 1)` shifts the interior points by that fraction
 /// of a step.
 fn band_samples(fmin: f64, fmax: f64, per_decade: usize, offset: f64) -> Vec<f64> {
-    let low = fmin.max(fmax * LOWEST_SAMPLE);
+    // `fmax * LOWEST_SAMPLE` underflows to zero for a tiny `fmax`, and the
+    // number of decades down to zero is infinite.
+    let low = fmin.max(fmax * LOWEST_SAMPLE).max(f64::MIN_POSITIVE);
     let decades = (fmax / low).log10();
     let steps = (decades * per_decade as f64).ceil() as usize;
     let mut samples = vec![fmin];
@@ -539,8 +615,9 @@ impl MeshSystem {
                     .map(|z| Sample { frequency, z })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let kept = modes.choose(&samples, tolerance);
-        let circuit = modes.keep(&self.l_pp, &kept);
+        let scales: Vec<Scale> = samples.iter().map(Sample::scale).collect();
+        let kept = modes.choose(&scales, tolerance);
+        let circuit = modes.keep(&self.l_pp, &kept)?;
         let mut max_error = samples
             .iter()
             .fold(0.0_f64, |e, sample| e.max(sample.error(&circuit)));

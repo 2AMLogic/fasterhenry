@@ -33,7 +33,10 @@
 //! Only operator products and `V`, `L_ee V` (internal loops × basis size) are
 //! held: neither `L` nor `L_ee` is formed. The basis is bounded by
 //! [`MAX_BASIS`] and a memory budget; it can span every internal loop only
-//! for a system small enough to have no more than that.
+//! for a system small enough to have no more than that. Outside that budget,
+//! for `p` ports, are the `p × p` qualification samples and, when modes are
+//! left out, their accumulated error: `p (p + 1) / 2` complex numbers on each
+//! selection point.
 //!
 //! # Passivity
 //!
@@ -43,7 +46,9 @@
 //! `R` is the exact sparse resistance. `L` here is the pFFT operator, which is
 //! only approximately the (positive semidefinite) partial inductance and only
 //! approximately symmetric, so the congruence argument does not by itself
-//! cover it. The projected inductance is therefore symmetrized, a time
+//! cover it. A negative or non-finite diagonal entry is an error
+//! ([`BroadbandError::InvalidDiagonal`]), checked before the coupling bounds
+//! take its square root. The projected inductance is symmetrized, a time
 //! constant negative beyond rounding is an error
 //! ([`BroadbandError::ReductionRejected`]), and the smallest scaled
 //! eigenvalues of the returned circuit's full `R` and `L` are computed: below
@@ -78,8 +83,8 @@ use num_complex::Complex;
 
 use super::super::{modal, SolveError, SWEEP_MEMORY_BUDGET_BYTES};
 use super::{
-    band_samples, BroadbandCircuit, BroadbandError, ModeCircuit, Modes, Sample,
-    BROADBAND_ROUNDING_FLOOR, CHECK_POINTS_PER_DECADE, SELECTION_POINTS_PER_DECADE,
+    band_samples, check_diagonal, BroadbandCircuit, BroadbandError, ModeCircuit, Modes, Sample,
+    Scale, BROADBAND_ROUNDING_FLOOR, CHECK_POINTS_PER_DECADE, SELECTION_POINTS_PER_DECADE,
 };
 use crate::pfft::PfftWorkspace;
 use crate::IterativeSystem;
@@ -110,7 +115,10 @@ fn shifts(fmin: f64, fmax: f64) -> Vec<f64> {
     // imaginary axis: a narrow band needs shifts from below it too.
     let low = fmin
         .max(fmax * LOWEST_FRACTION)
-        .min(fmax * NARROWEST_FRACTION);
+        .min(fmax * NARROWEST_FRACTION)
+        // Both products underflow to zero for a tiny `fmax`.
+        .max(f64::MIN_POSITIVE)
+        .min(fmax);
     let mut shifts = vec![0.0, TAU * fmax, TAU * low];
     for level in 1..=SHIFT_LEVELS {
         let parts = 1u32 << level;
@@ -244,6 +252,7 @@ fn check_passive(circuit: &ModeCircuit) -> Result<(), BroadbandError> {
         ("resistance", circuit.resistance_matrix()),
         ("inductance", circuit.inductance_matrix()),
     ] {
+        check_diagonal(name, &matrix)?;
         let n = matrix.nrows();
         let d: Vec<f64> = (0..n)
             .map(|i| match matrix[(i, i)] {
@@ -336,8 +345,8 @@ fn build(
         q: Vec::new(),
     };
     let mut workspace = PfftWorkspace::default();
-    // The previous reduction on the selection points.
-    let mut previous: Option<Vec<Sample>> = None;
+    // The previous reduction, compared on the selection points.
+    let mut previous: Option<ModeCircuit> = None;
     // The qualification samples, solved when first needed.
     let mut qualification: Option<Vec<Sample>> = None;
     let shifts = shifts(fmin, fmax);
@@ -353,21 +362,20 @@ fn build(
 
         let modes = basis.modes(system)?;
         let every = vec![true; modes.time_constants.len()];
-        let full = modes.keep(l_pp, &every);
-        let samples: Vec<Sample> = frequencies
-            .iter()
-            .map(|&frequency| Sample {
-                frequency,
-                z: full.impedance(frequency),
-            })
-            .collect();
+        let full = modes.keep(l_pp, &every)?;
+        // One port matrix at a time: a grid of them does not fit for many
+        // ports.
+        let sample = |circuit: &ModeCircuit, frequency: f64| Sample {
+            frequency,
+            z: circuit.impedance(frequency),
+        };
         let settled = previous.as_ref().is_some_and(|previous| {
-            previous
+            frequencies
                 .iter()
-                .all(|sample| sample.error(&full) <= 0.25 * target)
+                .all(|&f| sample(previous, f).error(&full) <= 0.25 * target)
         });
         if !(settled || last) {
-            previous = Some(samples);
+            previous = Some(full);
             continue;
         }
 
@@ -380,10 +388,14 @@ fn build(
                 .flatten()
                 .fold(0.0_f64, |e, sample| e.max(sample.error(circuit)))
         };
-        let mut circuit = modes.keep(l_pp, &modes.choose(&samples, 0.5 * tolerance));
+        let scales: Vec<Scale> = frequencies
+            .iter()
+            .map(|&f| sample(&full, f).scale())
+            .collect();
+        let mut circuit = modes.keep(l_pp, &modes.choose(&scales, 0.5 * tolerance))?;
         let mut max_error = worst(&circuit);
         if max_error > target && last {
-            circuit = full;
+            circuit = full.clone();
             max_error = worst(&circuit);
         }
         if max_error <= target {
@@ -402,7 +414,7 @@ fn build(
                 tolerance,
             });
         }
-        previous = Some(samples);
+        previous = Some(full);
     }
     unreachable!("the last shift returns")
 }

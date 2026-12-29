@@ -1,6 +1,8 @@
 use super::super::tests::{assert_passive, two_port_geometry};
 use super::*;
+use crate::geometry::{Geometry, Node, SegmentDef};
 use crate::gmres::GmresParams;
+use crate::mesh::Port;
 use crate::solve::Discretization;
 use crate::IterativeParams;
 
@@ -178,4 +180,74 @@ fn an_indefinite_circuit_is_rejected() {
             ..
         })
     ));
+}
+
+/// Two nearly coincident bars, the second turned: the pFFT operator gives the
+/// first port a negative self inductance.
+fn overlapping_bars(second_port: bool) -> IterativeSystem {
+    let mut g = Geometry::new();
+    let (y, z) = (9.171732125782492e-6, 3.2101062436738713e-6);
+    let nodes = [(0.0, 0.0, 0.0), (1e-3, 0.0, 0.0), (0.0, y, z), (1e-3, y, z)]
+        .map(|(x, y, z)| g.add_node(Node::new(x, y, z)).unwrap());
+    let bar = |a: usize, b: usize| SegmentDef::new(nodes[a], nodes[b], 1e-4, 3.5e-5, 5.8e7);
+    g.add_segment(bar(0, 1)).unwrap();
+    let angle = 1e-4_f64;
+    let turned = bar(2, 3).with_width_dir([0.0, angle.cos(), angle.sin()]);
+    g.add_segment(turned).unwrap();
+    g.add_tie(nodes[1], nodes[3]).unwrap();
+    let mut ports = vec![Port::new(nodes[0], nodes[2])];
+    if second_port {
+        ports.push(Port::new(nodes[0], nodes[1]));
+    }
+    IterativeSystem::assemble(
+        &g,
+        &ports,
+        &Discretization::uniform(1, 1),
+        &IterativeParams::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_negative_self_inductance_is_an_error() {
+    for second_port in [false, true] {
+        let result = overlapping_bars(second_port).broadband_circuit(1.0, 1.0, 1e-5);
+        assert!(
+            matches!(
+                result,
+                Err(BroadbandError::InvalidDiagonal {
+                    matrix: "inductance",
+                    index: 0,
+                    value,
+                }) if value < 0.0
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_negative_diagonal_is_not_passive_at_any_magnitude() {
+    let circuit = ModeCircuit {
+        port_resistance: DMatrix::identity(1, 1),
+        port_inductance: DMatrix::from_element(1, 1, -5e-12),
+        time_constants: Vec::new(),
+        coupling_resistance: DMatrix::zeros(0, 1),
+        coupling_inductance: DMatrix::zeros(0, 1),
+    };
+    assert!(matches!(
+        check_passive(&circuit),
+        Err(BroadbandError::InvalidDiagonal { .. })
+    ));
+}
+
+#[test]
+fn a_band_whose_lower_sampling_edge_underflows_is_met() {
+    let system = two_port(&IterativeParams::default());
+    for (fmin, fmax) in [(0.0, 1e-315), (0.0, 1e-300), (1e-320, 1e-315)] {
+        let built = system.broadband_circuit(fmin, fmax, 1e-5).unwrap();
+        assert!(built.max_error <= 1e-5);
+        assert_symmetric_and_finite(&built.circuit);
+    }
+    assert!(shifts(0.0, 1e-315).iter().all(|s| s.is_finite()));
 }
