@@ -176,32 +176,32 @@ pub const MODAL_CROSSOVER_FREQUENCIES: usize = 16;
 /// quadratically where the pFFT operator and GMRES's Krylov basis grow
 /// linearly. Measured end to end — assembly plus a one-frequency sweep, by
 /// `fasterhenry/benches/scaling.rs`, on the square-meander fixture, one
-/// thread; hardware, date and the full table in `docs/benchmarks.md`. The
-/// wall times were measured before #58 and #60, which only shorten them; the
-/// memory column, and so the memory-based threshold, is unaffected:
+/// thread; hardware, date and the full table in `docs/benchmarks.md`.
+/// Measured 2026-12-29 on an AWS `m6i.4xlarge`, median of three runs:
 ///
 /// | filaments | dense | iterative | dense working set |
 /// |---|---|---|---|
-/// | 2 400 | 4.2 s | 4.7 s | 0.15 GB |
-/// | 4 760 | 20.9 s | 8.9 s | 0.6 GB |
-/// | 9 800 | 156 s | 19.4 s | 2.5 GB |
-/// | 29 928 | not attempted | 61 s | 23 GB |
-/// | 99 224 | not attempted | 207 s | 256 GB |
+/// | 960 | 0.53 s | 0.43 s | 0.02 GB |
+/// | 2 400 | 3.44 s | 1.10 s | 0.15 GB |
+/// | 4 760 | 18.9 s | 2.23 s | 0.6 GB |
+/// | 9 800 | 137 s | 4.71 s | 2.5 GB |
+/// | 29 928 | not attempted | 14.6 s | 23 GB |
+/// | 99 224 | not attempted | 47.6 s | 256 GB |
 ///
-/// The wall-clock crossover on that fixture is near 3 000 filaments, and
-/// this threshold deliberately sits above it: it marks where the dense path
-/// stops being *tractable*, not where it stops being fastest. The dense path
-/// evaluates every pair exactly, while the iterative one approximates the
-/// far field (about `1e-6` on `L·x`, under `1e-4` on `Z`), and its advantage
-/// is geometry-dependent — a set with a few filaments much longer than the
-/// rest drives the pFFT grid spacing down and its projection cost up, moving
-/// the crossover to larger sizes. Staying dense to 10 000 filaments keeps
-/// the exact path for every problem where it is affordable on any geometry
-/// (its working set is still a couple of gigabytes there) and hands over one
-/// size before it is not affordable on any: 23 GB at 30 000 filaments. The
-/// price of that conservatism is visible in the table — a default run at
-/// 9 800 filaments is the slow column — and one flag wide:
-/// `--solver iterative` takes the other path at any size.
+/// The two paths are level at 960 filaments (within the repeat spread) and the
+/// iterative one is faster from 2 400 up, so the table does not bracket a
+/// wall-clock crossover. This threshold deliberately sits well above it: it
+/// marks where the dense path stops being *tractable*, not where it stops
+/// being fastest. The dense path evaluates every pair exactly, while the
+/// iterative one approximates the far field (about `1e-6` on `L·x`, under
+/// `1e-4` on `Z`), and its advantage is geometry-dependent — a set with a few
+/// filaments much longer than the rest drives the pFFT grid spacing down and
+/// its projection cost up, moving the crossover to larger sizes. Staying dense
+/// to 10 000 filaments keeps the exact path for every problem where it is
+/// affordable on any geometry (its working set is still a couple of gigabytes
+/// there; at 29 928 filaments it is 23 GB). The price of that conservatism is
+/// visible in the table — a default run at 9 800 filaments is the slow column —
+/// and one flag wide: `--solver iterative` takes the other path at any size.
 ///
 /// It is a default for callers that do not want to choose
 /// ([`SolverChoice::Auto`]), never a limit: [`SolverChoice::Dense`] and

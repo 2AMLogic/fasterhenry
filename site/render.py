@@ -182,7 +182,7 @@ def scaling_points(scaling_text):
 
 SCALING_TITLE = "Dense versus pFFT + GMRES wall clock against filament count"
 SCALING_DESC = ("Log-log plot from the scaling table in docs/benchmarks.md. The dense path grows faster than "
-                "the iterative path and stops where it does not fit in memory.")
+                "the iterative path and stops at its default size cap.")
 
 
 def scaling_svg(points, markers, layout=charts.WIDE, standalone=True, uid="scaling"):
@@ -241,7 +241,7 @@ def benchmarks_body(md):
     o.append('<figure class="chartfig">' + charts.both_layouts(
                  lambda layout, uid: scaling_svg(pts, markers, layout, False, uid), "scaling") +
              '<figcaption>Wall clock of <code>assemble</code> + one-frequency <code>sweep</code>, single thread. '
-             'The dense arm stops where its model memory no longer fits; the table is the data.</figcaption></figure>')
+             'The dense arm stops at its default size cap; the table is the data.</figcaption></figure>')
     o.append('<details><summary>Scaling table</summary>')
     for hd, rows in tables(scaling):
         if hd[0] == "filaments":

@@ -100,11 +100,11 @@ fn two_thousand_filaments_solve_within_budget() {
 }
 
 /// The matrix-free path's side of the scaling claim (issue #44): at 4 760
-/// filaments — past the ~3 000-filament wall-clock crossover measured in
-/// `docs/benchmarks.md`, where the dense path already costs 2.3× the time
-/// and 2.5× the memory — GMRES on the precorrected-FFT operator solves the
-/// same problem within a wall-clock budget, in a fraction of the dense
-/// path's working set, and in a handful of iterations.
+/// filaments — where `docs/benchmarks.md` measures the dense path at 8.5× the
+/// time and 3.8× the model memory — GMRES on the precorrected-FFT operator
+/// solves the
+/// same problem within a wall-clock budget, in a fraction of the dense path's
+/// working set, and in a handful of iterations.
 ///
 /// The memory assertion is on the two paths' *model* working sets — what
 /// each needs on this Rayon pool — so the runner's instantaneous load does

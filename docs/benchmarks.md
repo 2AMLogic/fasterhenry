@@ -129,21 +129,22 @@ behind `fasterhenry::DENSE_PATH_MAX_FILAMENTS`, the filament count at
 which `SolverChoice::Auto` and the CLI's `--solver auto` hand over from
 one path to the other.
 
-- **Measured**: 2026-09-25, `fasterhenry/benches/scaling.rs` at
-  `feature/issue-44`, `--release`, on a tree that predates two speed-ups
-  since merged to `main` — #58 (pFFT operator set-up, about 10–15 % off
-  set-up at 10 000 filaments) and #60 (memoized aligned-bar kernel, which
-  speeds dense near-field assembly). The *model* memory columns are
-  unaffected by either; the wall-clock columns are that pre-#58/#60
-  measurement and have not been re-run, so read them as an upper bound
-  on both arms. The threshold rests on the memory wall, which neither
-  change moves.
-- **Hardware**: AWS EC2, 8 vCPU (Xeon-class), 30 GB RAM, Linux.
-  **One thread**: the measuring process was CPU-budgeted to a single core
-  by its cgroup, so rayon ran one worker and *both* arms are
-  single-threaded, like the "fasterhenry (dense, 1 thread)" column above.
-  Treat the crossover as a per-thread figure; a many-core run moves both
-  arms, not obviously by the same factor.
+- **Measured**: 2026-12-29, `fasterhenry/benches/scaling.rs` at commit
+  `52d63c71ca76` (`main` at `625f522` plus a change to the job script only),
+  release bench profile, rustc 1.101.0 (4fe83d837 2026-12-22), cargo 1.101.0.
+  It replaces the 2026-09-25 table, which was measured on a different host
+  (8 vCPU) before #58, #60, #559, #566 and #565; no row of that table is kept.
+- **Hardware**: AWS EC2 `m6i.4xlarge` on the Spot batch fleet (Intel Xeon
+  Platinum 8375C, 16 vCPUs on 8 cores, 61 GiB RAM), Linux 7.0, alone on its
+  instance, no cgroup CPU quota. **One rayon worker**
+  (`RAYON_NUM_THREADS=1`), so *both* arms are single-threaded, like the
+  "fasterhenry (dense, 1 thread)" column above; treat the comparison as a
+  per-thread one. A many-core run moves both arms, not obviously by the same
+  factor. One-minute load average 0.51 at the start of the first run and
+  about 1.0 (the run itself) afterwards.
+- **Repeats**: the report ran three times in a row in one job
+  (`rs-20261229T171825Z-52d63c71`, shard 1). Each cell is the median of the
+  three; the spread is under the table.
 - **Fixture**: a square meander — `bars` conductor runs at a 100 µm pitch,
   each cut into `bars` collinear one-pitch segments, joined by jogs, one
   port across the chain, 2 × 2 filaments per segment. The footprint stays
@@ -166,29 +167,42 @@ one path to the other.
 
 | filaments | loops | dense s | dense model | dense peak | iterative s | iterative model | iterative peak | GMRES its |
 |---|---|---|---|---|---|---|---|---|
-| 960 | 720 | **0.84** | 24 MB | 61 MB | 1.71 | 53 MB | 55 MB | 5 |
-| 2 400 | 1 800 | **4.15** | 150 MB | 227 MB | 4.69 | 129 MB | 130 MB | 5 |
-| 4 760 | 3 570 | 20.9 | 589 MB | 635 MB | **8.95** | 240 MB | 223 MB | 5 |
-| 9 800 | 7 350 | 156 | 2 497 MB | 2 198 MB | **19.4** | 487 MB | 416 MB | 5 |
-| 29 928 | 22 446 | not attempted | 23 GB | — | **60.9** | 1 474 MB | 1 204 MB | 5 |
-| 99 224 | 74 418 | not attempted | 256 GB | — | **207** | 4 803 MB | 3 831 MB | 5 |
+| 960 | 720 | 0.53 | 24 MB | 57 MB | **0.43** | 33 MB | 50 MB | 5 |
+| 2 400 | 1 800 | 3.44 | 150 MB | 187 MB | **1.10** | 80 MB | 113 MB | 5 |
+| 4 760 | 3 570 | 18.88 | 589 MB | 575 MB | **2.23** | 153 MB | 220 MB | 5 |
+| 9 800 | 7 350 | 137.38 | 2 497 MB | 2 007 MB | **4.71** | 311 MB | 432 MB | 5 |
+| 29 928 | 22 446 | not attempted | 23 GB | — | **14.61** | 941 MB | 1 305 MB | 5 |
+| 99 224 | 74 418 | not attempted | 256 GB | — | **47.64** | 3 079 MB | 4 187 MB | 5 |
 
-The two "not attempted" rows are the point of the table: 23 GB does not
-fit this host and 256 GB does not fit most, while the same problems cost
-the iterative path 1.5 GB and 4.8 GB. The bench caps its dense arm at
-`DENSE_PATH_MAX_FILAMENTS` for that reason;
-`FASTERHENRY_BENCH_DENSE_MAX_FILAMENTS` lifts the cap for anyone with the
-memory to spend.
+Seconds in run order, three runs:
+
+| filaments | dense s | iterative s |
+|---|---|---|
+| 960 | 0.53, 0.54, 0.53 | 0.43, 0.54, 0.42 |
+| 2 400 | 3.44, 3.54, 3.43 | 1.10, 1.24, 1.10 |
+| 4 760 | 18.88, 19.29, 18.88 | 2.23, 2.39, 2.20 |
+| 9 800 | 140.61, 136.70, 137.38 | 4.71, 4.74, 4.67 |
+| 29 928 | — | 14.53, 14.61, 14.63 |
+| 99 224 | — | 48.66, 47.06, 47.64 |
+
+The two "not attempted" rows are the bench's default dense cap,
+`DENSE_PATH_MAX_FILAMENTS` = 10 000; neither was run. By the memory model,
+29 928 filaments (23 GB) would fit this 61 GiB host and 99 224 (256 GB) would
+not. `FASTERHENRY_BENCH_DENSE_MAX_FILAMENTS` lifts the cap for anyone with the
+memory and time to spend. No iterative case was skipped.
 
 Reading it honestly:
 
-- **The wall-clock crossover is near 3 000 filaments** — dense wins at
-  960, the two are within 13 % at 2 400, and the iterative path is 2.3×
-  ahead at 4 760 and 8× ahead at 9 800.
+- **These data do not bracket a wall-clock crossover.** The iterative path's
+  median is the lower one at every size measured. At 960 filaments the margin
+  is within the repeat spread (0.42–0.54 s against 0.53–0.54 s), so the two
+  paths are level there, and any crossover lies at or below about that size.
+  From 2 400 filaments up the iterative path is ahead in every run: 3.1× at
+  2 400, 8.5× at 4 760 and 29× at 9 800 (medians).
 - **Time grows superquadratically on the dense arm and about linearly on
   the iterative one.** Doubling the dense problem (2 400 → 4 760 → 9 800)
-  multiplies its time by 5.0 then 7.5. Tripling the iterative problem
-  (9 800 → 29 928 → 99 224) multiplies its time by 3.1 then 3.4 — near
+  multiplies its time by 5.5 then 7.3. Tripling the iterative problem
+  (9 800 → 29 928 → 99 224) multiplies its time by 3.1 then 3.3 — near
   linear, with the `n log n` of the transforms and a grid that grows with
   the footprint accounting for the excess.
 - **GMRES converges in 5 iterations at every size.** Convergence is
@@ -198,14 +212,14 @@ Reading it honestly:
   filaments before the `16m²` factorization is counted; the operator and
   the Krylov basis are linear.
 
-### The threshold, and why it is not 3 000
+### The threshold, and why it is above the crossover
 
 `fasterhenry::DENSE_PATH_MAX_FILAMENTS` is **10 000**: at or below it
 `SolverChoice::Auto` (the library default, and `--solver auto`) keeps
-`MeshSystem`; above it, `IterativeSystem`. That is deliberately *above*
-the wall-clock crossover, and the table shows the price — a default run
-at 9 800 filaments takes the 156 s column, not the 19.4 s one. The
-reasons to pay it:
+`MeshSystem`; above it, `IterativeSystem`. That is deliberately well *above*
+the size where the two paths' wall clocks meet, and the table shows the price —
+a default run at 9 800 filaments takes the 137 s column, not the 4.71 s one
+(one thread). The reasons to pay it:
 
 - **The dense path is exact; the iterative path approximates.** The pFFT
   far field agrees with the exact kernel to about `1e-6` on `L·x` and the
@@ -217,8 +231,8 @@ reasons to pay it:
   elongated footprint, drives the pFFT grid spacing down and its
   projection cost up, pushing the crossover to larger sizes. `8n²` bytes
   is `8n²` bytes on every geometry.
-- **10 000 is one size below intractable**, not one above comfortable:
-  2.5 GB at the threshold, 23 GB at the next point up.
+- **10 000 is where dense is still affordable anywhere**: 2.5 GB at the
+  threshold, 23 GB at the next size up.
 
 Below the threshold the iterative path is one flag away —
 `fasterhenry run deck.inp --solver iterative`, or
@@ -265,17 +279,22 @@ test beside it.
 
 ### Scaling plot
 
-The filaments-vs-wall-clock plot #27 asks for, with "the pFFT issue (#24)
-marked as the inflection point", now has its data: the two columns above
-are the two curves, and the inflection is the ~3 000-filament crossover
-(with the default handover at 10 000 marked separately). Drawing it is
-#27's own scope; the numbers it needed are here.
+The site draws the filaments-vs-wall-clock plot #27 asked for from the first
+table of this section (`site/render.py`), marking the default handover at
+10 000. It marks no crossover, because the table does not bracket one.
 
 ### Where the iterative path spends its time
 
 The table above has one time per size. This profile splits the same workload
 (`assemble` + `sweep(&[1 MHz])` on the same square meander) by stage (#527),
 on one thread and on every thread the process can use.
+
+**These profiles are from 2026-12-26 and are stale.** They predate #559, #566
+and #565, and have not been re-run (#573). The scaling table above, measured
+2026-12-29 on the same instance class with one worker, takes 4.71 s at 9 800
+filaments and 14.61 s at 29 928 where the one-thread profiles below read
+26.89 s and 83.06 s. It does not split that time by stage, so which stage is
+now the largest is not known.
 
 - Measured 2026-12-26 at commit `08be392786d4` with rustc 1.101.0 in release
   mode. All six tables come from one run.
@@ -325,7 +344,7 @@ and the smoke test verifies bit-identical impedance with the recorder
 enabled.
 
 Since #565 an AC solve applies `L` to the real and imaginary parts in one
-paired product (see [below](#paired-complex-products-565)) rather than two
+paired product (see [below](#paired-complex-products-565-merged-2026-12-29)) rather than two
 concurrent ones. The profile counts it as two operator products, so the
 counts above still read the same.
 
@@ -503,7 +522,7 @@ the part that speeds up least on 16 threads: 3.7–3.9× for the four rows
 together. A cheaper FFT convolution is the next thing to investigate after
 projection.
 
-#### Projection after #559
+#### Projection after #559 (merged 2026-12-29)
 
 The six tables above, and the two paragraphs on what dominates, were measured
 before issue #559 changed `project`, and have not been re-measured. It now
@@ -538,7 +557,7 @@ rustc 1.99.0, on a shared host at a load average of 61–67) ran 48–70 %
 longer per size with wider spreads, and ranked the same two stages first with
 shares within 4 percentage points of these. These tables replace it.
 
-#### Paired complex products (#565)
+#### Paired complex products (#565, merged 2026-12-29)
 
 The six tables above predate #565, which made each complex product of the AC
 solve one paired convolution per active direction component (instead of the
