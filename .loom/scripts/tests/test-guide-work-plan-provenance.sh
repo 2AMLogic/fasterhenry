@@ -22,10 +22,10 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-if [[ -f "$REPO_ROOT/.claude/commands/loom/guide.md" ]]; then
-    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide.md"
+if [[ -f "$REPO_ROOT/.claude/commands/loom/guide-documents.md" ]]; then
+    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide-documents.md"
 else
-    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
+    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md"
 fi
 source "$SCRIPT_DIR/lib/assert.sh"
 
@@ -63,6 +63,7 @@ if [[ "${1:-}" == "guide" && "${2:-}" == "work-plan-splice" ]]; then
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --docs-worktree) wt="$2"; shift 2 ;;
+      --if-changed) shift ;;
       *) echo "shim: unexpected argument: $1" >&2; exit 2 ;;
     esac
   done
@@ -121,10 +122,16 @@ if [[ "$2" == list ]]; then
       # on empty input without consuming a value) must not pass a bare title.
       [[ "${EMPTY_REFS:-}" == 1 ]] && exit 0
       [[ "${WS_REFS:-}" == 1 ]] && { printf '  \n\t '; exit 0; }
+      [[ "${UNICODE_REFS:-}" == 1 ]] && { printf '\u00a0\u2003\u3000'; exit 0; }
+      [[ "${MALFORMED_REFS:-}" == 1 ]] && { printf '[{"number": 1, "labels": [{"name": "loom:pr"}], '; exit 0; }
       rows="${VERIFY_PRS:-$APPROVED_PRS}"
       if [[ -n "$state" ]]; then
         rows="$(printf '%s' "$rows" | jq --arg s "$state" '[.[] | select((.state // "open") == $s)]')"
       fi
+    fi
+    if [[ "$1 $3 $4" == "pr --state open" ]]; then
+      [[ "${EMPTY_OPENPR:-}" == 1 ]] && exit 0
+      [[ "${WS_OPENPR:-}" == 1 ]] && { printf ' \n\t'; exit 0; }
     fi
     # Apply the requested field projection before the actual gh --jq filter.
     jq -r --arg fields "$fields" \
@@ -276,6 +283,110 @@ held_sections+=$'\n## Operator Attention: Merge-Risk-Hold Pileup\n- **#1**: Add 
 VERIFY_PRS="$(jq 'map(if .number == 1 then .labels += [{"name":"loom:operator"}] else . end)' <<<"$APPROVED_PRS")" \
   ok "$held_sections" "same held PR in Approved and Operator Attention, with closing refs only in Approved"
 no $'## Ready\n- **#1**: Add widget — closes #7, #42'
+
+echo "Test 2e (#17930): a draft approval is not queued — render and gate agree on the marker"
+DRAFT=' *(draft: not queued)*'
+DRAFT_PRS="$(jq -c 'map(if .number == 1 then .isDraft = true else . end)' <<<"$APPROVED_PRS")"
+HELD_DRAFT_PRS="$(jq -c 'map(if .number == 1 then .isDraft = true | .labels += [{"name":"loom:operator"}] else . end)' <<<"$APPROVED_PRS")"
+# The render marks the draft row and leaves every non-draft row alone.
+APPROVED_PRS_SAVED="$APPROVED_PRS"
+APPROVED_PRS="$DRAFT_PRS"
+RENDERED_DRAFT="$(render_plan_body)"
+APPROVED_PRS="$APPROVED_PRS_SAVED"
+approved_draft_body="$(awk '/^## / {approved=($0 == "## Approved (Awaiting Merge)")} approved' <<<"$RENDERED_DRAFT")"
+assert_contains "$approved_draft_body" "- **#1**: Add widget — closes #7, #42$DRAFT" \
+  "rendered the draft marker after the closes annotation"
+assert_contains "$approved_draft_body" '- **#4**: Title — closes #42' \
+  "rendered a non-draft row unchanged beside it"
+assert_eq 1 "$(grep -cF -- "$DRAFT" <<<"$approved_draft_body")" "exactly one row, the draft, carries the marker"
+VERIFY_PRS="$DRAFT_PRS" ok "$RENDERED_DRAFT" "the full render with a draft passes the gate"
+# Approved: the marker is required, exactly once, and only for a draft.
+APPROVED_HDR=$'## Approved (Awaiting Merge)\n'
+draft_row="${APPROVED_HDR}- **#1**: Add widget — closes #7, #42$DRAFT"
+VERIFY_PRS="$DRAFT_PRS" ok "$draft_row" "a draft Approved row with its marker"
+VERIFY_PRS="$DRAFT_PRS" no "${APPROVED_HDR}- **#1**: Add widget — closes #7, #42" "draft marker dropped from a draft Approved row"
+VERIFY_PRS="$DRAFT_PRS" no "${APPROVED_HDR}- **#1**: Add widget — closes #7, #42$DRAFT$DRAFT" "draft marker doubled on a draft Approved row"
+VERIFY_PRS="$APPROVED_PRS" no "$draft_row" "draft marker invented on a non-draft Approved row"
+VERIFY_PRS="$DRAFT_PRS" no "${APPROVED_HDR}- **#1**: Add widget$DRAFT — closes #7, #42" "draft marker placed before the closes annotation"
+# Outside those two sections the gate's plain-section rules refuse it.
+no "- **#1**: Add widget — closes #7, #42$DRAFT" "the draft marker outside the Approved / Operator Attention sections"
+# Held + draft: both facts, hold first, in both sections. Operator Attention
+# rows are title + markers; Approved rows add the closes list.
+two_sections() { printf '## Approved (Awaiting Merge)\n- **#1**: %s\n## Operator Attention: Merge-Risk-Hold Pileup\n- **#1**: %s' "$1" "$2"; }
+A_OK='Add widget — closes #7, #42 *(held)* *(draft: not queued)*'
+O_OK='Add widget *(held)* *(draft: not queued)*'
+VERIFY_PRS="$HELD_DRAFT_PRS" ok "$(two_sections "$A_OK" "$O_OK")" "a held draft in both sections: hold marker, then draft marker"
+VERIFY_PRS="$HELD_DRAFT_PRS" no "$(two_sections 'Add widget — closes #7, #42 *(draft: not queued)*' "$O_OK")" \
+  "hold marker dropped from the held draft's Approved row"
+VERIFY_PRS="$HELD_DRAFT_PRS" no "$(two_sections 'Add widget — closes #7, #42 *(held)*' "$O_OK")" \
+  "draft marker dropped from the held draft's Approved row"
+VERIFY_PRS="$HELD_DRAFT_PRS" no "$(two_sections "$A_OK" 'Add widget *(draft: not queued)*')" \
+  "hold marker dropped from the held draft's Operator Attention row"
+VERIFY_PRS="$HELD_DRAFT_PRS" no "$(two_sections "$A_OK" 'Add widget *(held)*')" \
+  "draft marker dropped from the held draft's Operator Attention row"
+VERIFY_PRS="$HELD_DRAFT_PRS" no "$(two_sections 'Add widget — closes #7, #42 *(draft: not queued)* *(held)*' "$O_OK")" \
+  "draft marker moved ahead of the hold marker (Approved)"
+VERIFY_PRS="$HELD_DRAFT_PRS" no "$(two_sections "$A_OK" 'Add widget *(draft: not queued)* *(held)*')" \
+  "draft marker moved ahead of the hold marker (Operator Attention)"
+# Operator Attention still requires a real hold: the draft marker alone
+# never earns a row there, in either row shape.
+VERIFY_PRS="$DRAFT_PRS" no "$(printf '## Operator Attention: Merge-Risk-Hold Pileup\n- **#1**: Add widget%s' "$DRAFT")" \
+  "a draft-without-hold row under Operator Attention, with its genuine draft marker"
+VERIFY_PRS="$DRAFT_PRS" no "$(printf '## Operator Attention: Merge-Risk-Hold Pileup\n- **#1**: Add widget — closes #7, #42%s' "$DRAFT")" \
+  "a draft-without-hold Approved row copied into Operator Attention"
+# jq 1.6: the flag-driven path behaves the same under the emulator.
+PATH="$JQ16_DIR:$PATH" VERIFY_PRS="$DRAFT_PRS" ok "$draft_row" "jq 1.6: a genuine draft keeps its marker"
+
+echo "Test 2f (#15976): the presence predicate (first-non-whitespace regex form)"
+assert_eq 0 "$(grep -c '//\[\[:space:\]\]' <<<"$VPP")" "no \${var//[[:space:]]/} whole-inventory scan remains in verify_plan_provenance"
+refused_with() {
+  local msg="$1" err rc
+  err="$(verify_plan_provenance "$2" 2>&1 >/dev/null)"; rc=$?
+  if [[ $rc -ne 0 && "$err" == *"$msg"* ]]; then pass "rejected with its message: ${3:-$2}"
+  else fail "expected rejection with '$msg' (rc=$rc, stderr='$err'): ${3:-$2}"; fi
+}
+pred_inputs=(
+  "empty" 1 ""
+  "whitespace-only (space/newline/tab/CR/FF/VT)" 1 $' \n\t\r\f\v'
+  "Unicode-whitespace-only (NBSP/EM SPACE/IDEOGRAPHIC SPACE/NEL)" "" $'\u00a0\u2003\u3000\u0085'
+  "whitespace then a value" 0 $' \n\t[1]'
+  "nonempty" 0 "[1]"
+  "Unicode whitespace then a value" 0 $'\u2003[1]'
+)
+for site in openpr_inv approved_json; do
+  pred="$(grep -oF "[[ \"\$$site\" =~ [^[:space:]] ]]" <<<"$VPP")"
+  assert_eq "[[ \"\$$site\" =~ [^[:space:]] ]]" "$pred" "$site presence check uses the first-non-whitespace regex form"
+  [[ -n "$pred" ]] || continue
+  for ((k = 0; k < ${#pred_inputs[@]}; k += 3)); do
+    desc="${pred_inputs[k]}" want="${pred_inputs[k + 1]}" sample="${pred_inputs[k + 2]}"
+    legacy_rc=0; [ -n "${sample//[[:space:]]/}" ] || legacy_rc=1
+    eval "$site=\$sample; $pred"; cur_rc=$?
+    if [[ -n "$want" ]]; then
+      assert_eq "$want $want" "$legacy_rc $cur_rc" "[$site] $desc: both forms return $want"
+    else
+      assert_eq "$legacy_rc" "$cur_rc" "[$site] $desc: regex form agrees with the substitution form"
+    fi
+  done
+done
+REFMSG="provenance: cannot verify closing refs of #1 in $GUIDE_REPO"
+OPRMSG="provenance: cannot verify open-PR linkage of #1 in $GUIDE_REPO"
+PATH="$JQ16_DIR:$PATH" EMPTY_REFS=1 refused_with "$REFMSG" "$BARE_ROW" "zero-byte refs inventory fails closed (jq 1.6)"
+PATH="$JQ16_DIR:$PATH" WS_REFS=1 refused_with "$REFMSG" "$BARE_ROW" "whitespace-only (newline/tab) refs inventory fails closed (jq 1.6)"
+WS_REFS=1 refused_with "$REFMSG" "$BARE_ROW" "whitespace-only refs inventory fails closed with the same message"
+UNICODE_REFS=1 refused_with "$REFMSG" "$BARE_ROW" "Unicode-whitespace-only refs inventory fails closed"
+MALFORMED_REFS=1 refused_with "$REFMSG" "$BARE_ROW" "malformed (truncated JSON) refs inventory fails closed"
+VERIFY_PRS='[]' refused_with "$REFMSG" "$BARE_ROW" "incomplete inventory (row's PR missing) fails closed"
+OPR_ROW=$'## Issues with Open PRs (Not Dispatchable)\n- **#1**: Add widget — open PR #9 (approved)'
+EMPTY_OPENPR=1 refused_with "$OPRMSG" "$OPR_ROW" "zero-byte open-PR inventory fails closed"
+WS_OPENPR=1 refused_with "$OPRMSG" "$OPR_ROW" "whitespace-only open-PR inventory fails closed"
+ok "$OPR_ROW" "valid open-PR listing row still accepted (nonempty inventory)"
+VERIFY_PRS="$APPROVED_PRS" ok "$approved_body" "valid Approved rows still accepted"
+VERIFY_PRS="$APPROVED_PRS" ok "$RENDERED" "the full valid render is still accepted"
+VERIFY_PRS="$APPROVED_PRS" no "${approved_body/Add widget/Add widget *(curated)*}" "wrong tag on an Approved row still rejected"
+VERIFY_PRS="$APPROVED_PRS" no $'## Operator Attention: Merge-Risk-Hold Pileup\n- **#1**: Add widget *(curated)*' \
+  "wrong tag on an Operator Attention row still rejected"
+VERIFY_PRS="$APPROVED_PRS" no $'## Operator Attention: Merge-Risk-Hold Pileup\n- **#1**: Add widget' \
+  "dropped *(held)* tag on an Operator Attention row still rejected"
 
 echo "Test 3: splice_plan_body"
 eval "$SPB"

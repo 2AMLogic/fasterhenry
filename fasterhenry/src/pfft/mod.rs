@@ -159,6 +159,7 @@ use thiserror::Error;
 
 use crate::filament::Filament;
 use crate::inductance::{KernelError, MU0_OVER_4PI};
+use crate::stage::{timed, Stage};
 use fft::Convolver;
 use grid::Grid;
 use near::NearField;
@@ -381,39 +382,62 @@ impl PfftOperator {
         }
         let radius = params.near_field_radius * spacing;
 
-        let projections = grid::project_all(&grid, filaments, radius);
-        let pairs = near::near_pairs(filaments, radius);
-        let near = near::precorrect(filaments, &grid, &projections, &pairs)?;
+        let projections = timed(Stage::Projection, || {
+            grid::project_all(&grid, filaments, radius)
+        });
+        let pairs = timed(Stage::NearPairs, || near::near_pairs(filaments, radius));
+        let near = timed(Stage::Precorrection, || {
+            near::precorrect(filaments, grid.spacing, &projections, &pairs)
+        })?;
 
-        let mut projection_offsets = Vec::with_capacity(n + 1);
-        projection_offsets.push(0);
-        let mut projection_index = Vec::new();
-        let mut projection_weight = Vec::new();
-        let mut counts = vec![0usize; grid.len()];
-        for p in &projections {
-            for &(g, w) in &p.entries {
-                projection_index.push(g);
-                projection_weight.push(w);
-                counts[g as usize] += 1;
+        let (
+            projection_offsets,
+            projection_index,
+            projection_weight,
+            spread_offsets,
+            spread_filament,
+            spread_weight,
+        ) = timed(Stage::Tables, || {
+            let entry_count: usize = projections.iter().map(|p| p.entries.len()).sum();
+            let mut projection_offsets = Vec::with_capacity(n + 1);
+            projection_offsets.push(0);
+            let mut projection_index = Vec::with_capacity(entry_count);
+            let mut projection_weight = Vec::with_capacity(entry_count);
+            let mut spread_offsets = vec![0usize; grid.len() + 1];
+            for p in projections {
+                for &(point, w) in &p.entries {
+                    let g = grid.index(point.map(|c| c as usize));
+                    spread_offsets[g + 1] += 1;
+                    projection_index.push(g as u32);
+                    projection_weight.push(w);
+                }
+                projection_offsets.push(projection_index.len());
             }
-            projection_offsets.push(projection_index.len());
-        }
-        let mut spread_offsets = Vec::with_capacity(grid.len() + 1);
-        spread_offsets.push(0);
-        for count in &counts {
-            spread_offsets.push(spread_offsets.last().unwrap() + count);
-        }
-        let mut fill = spread_offsets[..grid.len()].to_vec();
-        let mut spread_filament = vec![0u32; projection_index.len()];
-        let mut spread_weight = vec![0.0; projection_index.len()];
-        for (i, p) in projections.iter().enumerate() {
-            for &(g, w) in &p.entries {
-                let slot = &mut fill[g as usize];
-                spread_filament[*slot] = i as u32;
-                spread_weight[*slot] = w;
-                *slot += 1;
+            for i in 1..spread_offsets.len() {
+                spread_offsets[i] += spread_offsets[i - 1];
             }
-        }
+            let mut spread_filament = vec![0u32; projection_index.len()];
+            let mut spread_weight = vec![0.0; projection_index.len()];
+            for i in 0..n {
+                for slot in projection_offsets[i]..projection_offsets[i + 1] {
+                    let at = &mut spread_offsets[projection_index[slot] as usize];
+                    spread_filament[*at] = i as u32;
+                    spread_weight[*at] = projection_weight[slot];
+                    *at += 1;
+                }
+            }
+            spread_offsets.copy_within(..grid.len(), 1);
+            spread_offsets[0] = 0;
+
+            (
+                projection_offsets,
+                projection_index,
+                projection_weight,
+                spread_offsets,
+                spread_filament,
+                spread_weight,
+            )
+        });
 
         let directions: Vec<[f64; 3]> = filaments
             .iter()
@@ -426,7 +450,9 @@ impl PfftOperator {
             .filter(|&c| directions.iter().any(|d| d[c] != 0.0))
             .collect();
         let h = grid.spacing;
-        let convolver = Convolver::new(grid.dims, |d| near::grid_kernel(d, h));
+        let convolver = timed(Stage::KernelTransform, || {
+            Convolver::new(grid.dims, |d| near::grid_kernel(d, h))
+        });
 
         Ok(Self {
             n,
@@ -487,43 +513,49 @@ impl PfftOperator {
             self.n,
             x.len()
         );
-        let mut y = self.near_field(x);
+        let mut y = timed(Stage::NearProduct, || self.near_field(x));
         let (Some(grid), Some(convolver)) = (&self.grid, &self.convolver) else {
             return y;
         };
         // Grid sources, one per active direction component, convolved two
         // at a time.
-        let sources: Vec<Vec<f64>> = self
-            .components
-            .iter()
-            .map(|&c| self.spread(grid.len(), x, c))
-            .collect();
-        let mut potentials: Vec<Vec<f64>> = Vec::with_capacity(sources.len());
-        for pair in sources.chunks(2) {
-            let (a, b) = convolver.convolve(&pair[0], pair.get(1).map(Vec::as_slice));
-            potentials.push(a);
-            if pair.len() == 2 {
-                potentials.push(b);
-            }
-        }
-        y.par_iter_mut()
-            .enumerate()
-            .with_min_len(MIN_ROWS_PER_TASK)
-            .for_each(|(i, yi)| {
-                let range = self.projection_offsets[i]..self.projection_offsets[i + 1];
-                let mut far = 0.0;
-                for (&c, phi) in self.components.iter().zip(&potentials) {
-                    let mut sum = 0.0;
-                    for (&g, &w) in self.projection_index[range.clone()]
-                        .iter()
-                        .zip(&self.projection_weight[range.clone()])
-                    {
-                        sum += w * phi[g as usize];
-                    }
-                    far += self.directions[i][c] * sum;
+        let sources: Vec<Vec<f64>> = timed(Stage::Spread, || {
+            self.components
+                .iter()
+                .map(|&c| self.spread(grid.len(), x, c))
+                .collect()
+        });
+        let potentials = timed(Stage::Convolve, || {
+            let mut potentials: Vec<Vec<f64>> = Vec::with_capacity(sources.len());
+            for pair in sources.chunks(2) {
+                let (a, b) = convolver.convolve(&pair[0], pair.get(1).map(Vec::as_slice));
+                potentials.push(a);
+                if pair.len() == 2 {
+                    potentials.push(b);
                 }
-                *yi += MU0_OVER_4PI * far;
-            });
+            }
+            potentials
+        });
+        timed(Stage::Interpolate, || {
+            y.par_iter_mut()
+                .enumerate()
+                .with_min_len(MIN_ROWS_PER_TASK)
+                .for_each(|(i, yi)| {
+                    let range = self.projection_offsets[i]..self.projection_offsets[i + 1];
+                    let mut far = 0.0;
+                    for (&c, phi) in self.components.iter().zip(&potentials) {
+                        let mut sum = 0.0;
+                        for (&g, &w) in self.projection_index[range.clone()]
+                            .iter()
+                            .zip(&self.projection_weight[range.clone()])
+                        {
+                            sum += w * phi[g as usize];
+                        }
+                        far += self.directions[i][c] * sum;
+                    }
+                    *yi += MU0_OVER_4PI * far;
+                });
+        });
         y
     }
 
@@ -633,6 +665,101 @@ fn auto_spacing(extent: Vector3<f64>, cells: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry::{Node, Segment};
+
+    fn two_pass_spread(op: &PfftOperator) -> (Vec<usize>, Vec<u32>, Vec<f64>) {
+        let points = op.grid.as_ref().unwrap().len();
+        let mut counts = vec![0usize; points];
+        for &g in &op.projection_index {
+            counts[g as usize] += 1;
+        }
+        let mut offsets = Vec::with_capacity(points + 1);
+        offsets.push(0);
+        for &count in &counts {
+            offsets.push(offsets.last().unwrap() + count);
+        }
+        let mut fill = offsets[..points].to_vec();
+        let mut filament = vec![0u32; op.projection_index.len()];
+        let mut weight = vec![0.0; op.projection_index.len()];
+        for i in 0..op.n {
+            for slot in op.projection_offsets[i]..op.projection_offsets[i + 1] {
+                let at = &mut fill[op.projection_index[slot] as usize];
+                filament[*at] = i as u32;
+                weight[*at] = op.projection_weight[slot];
+                *at += 1;
+            }
+        }
+        (offsets, filament, weight)
+    }
+
+    fn spread_fixture() -> Vec<Filament> {
+        let sigma = 5.8e7;
+        let trace = Segment::new(
+            Node::new(0.0, 0.0, 0.0),
+            Node::new(1e-3, 0.0, 0.0),
+            20e-6,
+            10e-6,
+            sigma,
+        );
+        let post = Segment::new(
+            Node::new(0.5e-3, 0.3e-3, 0.0),
+            Node::new(0.5e-3, 0.3e-3, 0.4e-3),
+            20e-6,
+            10e-6,
+            sigma,
+        );
+        let skew = Segment::new(
+            Node::new(1.2e-3, 0.1e-3, 0.2e-3),
+            Node::new(1.6e-3, 0.5e-3, 0.2e-3),
+            20e-6,
+            10e-6,
+            sigma,
+        );
+        let mut filaments = Vec::new();
+        for (segment, nw, nh) in [(trace, 4, 2), (post, 1, 3), (skew, 3, 1)] {
+            filaments.extend(crate::discretize(&segment, nw, nh).unwrap());
+        }
+        filaments
+    }
+
+    #[test]
+    fn spread_tables_match_the_two_pass_construction() {
+        let filaments = spread_fixture();
+        let params = [
+            PfftParams::default(),
+            PfftParams {
+                grid_spacing: GridSpacing::Fixed(50e-6),
+                ..PfftParams::default()
+            },
+            PfftParams {
+                interpolation_order: 1,
+                ..PfftParams::default()
+            },
+            PfftParams {
+                grid_spacing: GridSpacing::Fixed(50e-6),
+                near_field_radius: 4.0,
+                interpolation_order: 3,
+            },
+        ];
+        for params in &params {
+            let op = PfftOperator::new(&filaments, params).unwrap();
+            let (offsets, filament, weight) = two_pass_spread(&op);
+            let points = op.grid.as_ref().unwrap().len();
+            let empty = offsets.windows(2).filter(|w| w[0] == w[1]).count();
+            assert!(empty > 0, "{params:?}: no empty rows");
+            assert!(empty < points, "{params:?}: no populated rows");
+            assert_eq!(op.spread_offsets, offsets, "{params:?}");
+            assert_eq!(op.spread_filament, filament, "{params:?}");
+            assert_eq!(
+                op.spread_weight
+                    .iter()
+                    .map(|w| w.to_bits())
+                    .collect::<Vec<_>>(),
+                weight.iter().map(|w| w.to_bits()).collect::<Vec<_>>(),
+                "{params:?}"
+            );
+        }
+    }
 
     #[test]
     fn auto_spacing_hits_the_cell_count_for_flat_and_solid_boxes() {

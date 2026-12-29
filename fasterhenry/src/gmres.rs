@@ -27,6 +27,8 @@
 
 use nalgebra::ComplexField;
 
+use crate::stage::{in_phase, timed, Phase, Stage};
+
 /// Stopping and restart parameters of [`gmres`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GmresParams {
@@ -102,7 +104,7 @@ where
 {
     let n = b.len();
     assert_eq!(x.len(), n, "gmres: x and b differ in length");
-    let b_norm = norm(b);
+    let b_norm = timed(Stage::VectorWork, || norm(b));
     if b_norm == 0.0 {
         x.fill(T::zero());
         return GmresOutcome {
@@ -116,7 +118,7 @@ where
 
     let mut iterations = 0;
     let mut residual = residual_of(&mut apply, b, x);
-    let mut r_norm = norm(&residual);
+    let mut r_norm = timed(Stage::VectorWork, || norm(&residual));
     loop {
         let outcome = |converged| GmresOutcome {
             iterations,
@@ -132,7 +134,9 @@ where
 
         // One Arnoldi cycle from the current residual.
         let mut basis: Vec<Vec<T>> = Vec::with_capacity(restart + 1);
-        basis.push(residual.iter().map(|&r| r.unscale(r_norm)).collect());
+        basis.push(timed(Stage::VectorWork, || {
+            residual.iter().map(|&r| r.unscale(r_norm)).collect()
+        }));
         // Columns of the rotated Hessenberg matrix (upper triangular).
         let mut hessenberg: Vec<Vec<T>> = Vec::with_capacity(restart);
         let mut rotations: Vec<(f64, T)> = Vec::with_capacity(restart);
@@ -145,14 +149,16 @@ where
             iterations += 1;
 
             let mut column = vec![T::zero(); j + 2];
-            for _pass in 0..2 {
-                for (v, h) in basis.iter().zip(column.iter_mut()) {
-                    let projection = dot(v, &w);
-                    *h += projection;
-                    axpy(-projection, v, &mut w);
+            let next_norm = timed(Stage::VectorWork, || {
+                for _pass in 0..2 {
+                    for (v, h) in basis.iter().zip(column.iter_mut()) {
+                        let projection = dot(v, &w);
+                        *h += projection;
+                        axpy(-projection, v, &mut w);
+                    }
                 }
-            }
-            let next_norm = norm(&w);
+                norm(&w)
+            });
             column[j + 1] = T::from_real(next_norm);
 
             for (i, &(c, s)) in rotations.iter().enumerate() {
@@ -174,34 +180,41 @@ where
             if next_norm == 0.0 || g[j + 1].modulus() <= target {
                 break;
             }
-            basis.push(w.iter().map(|&wi| wi.unscale(next_norm)).collect());
+            basis.push(timed(Stage::VectorWork, || {
+                w.iter().map(|&wi| wi.unscale(next_norm)).collect()
+            }));
         }
 
         // Back substitution for the cycle's coefficients, then x += M·(V·y).
         let steps = hessenberg.len();
-        let mut y = vec![T::zero(); steps];
-        for i in (0..steps).rev() {
-            let mut sum = g[i];
-            for k in i + 1..steps {
-                sum -= hessenberg[k][i] * y[k];
+        let update = timed(Stage::VectorWork, || {
+            let mut y = vec![T::zero(); steps];
+            for i in (0..steps).rev() {
+                let mut sum = g[i];
+                for k in i + 1..steps {
+                    sum -= hessenberg[k][i] * y[k];
+                }
+                y[i] = sum / hessenberg[i][i];
             }
-            y[i] = sum / hessenberg[i][i];
-        }
-        let mut update = vec![T::zero(); n];
-        for (v, &yk) in basis.iter().zip(&y) {
-            axpy(yk, v, &mut update);
-        }
+            let mut update = vec![T::zero(); n];
+            for (v, &yk) in basis.iter().zip(&y) {
+                axpy(yk, v, &mut update);
+            }
+            update
+        });
         let correction = precondition(&update);
         assert_eq!(
             correction.len(),
             n,
             "gmres: precondition returned the wrong length"
         );
-        for (xi, ci) in x.iter_mut().zip(correction) {
-            *xi += ci;
-        }
+        timed(Stage::VectorWork, || {
+            for (xi, ci) in x.iter_mut().zip(correction) {
+                *xi += ci;
+            }
+        });
         residual = residual_of(&mut apply, b, x);
-        r_norm = norm(&residual);
+        r_norm = timed(Stage::VectorWork, || norm(&residual));
     }
 }
 
@@ -211,9 +224,11 @@ where
     T: ComplexField<RealField = f64> + Copy,
     A: FnMut(&[T]) -> Vec<T>,
 {
-    let ax = apply(x);
+    let ax = in_phase(Phase::Residual, || apply(x));
     assert_eq!(ax.len(), b.len(), "gmres: apply returned the wrong length");
-    b.iter().zip(ax).map(|(&bi, ai)| bi - ai).collect()
+    timed(Stage::VectorWork, || {
+        b.iter().zip(ax).map(|(&bi, ai)| bi - ai).collect()
+    })
 }
 
 /// The Hermitian inner product `Σ conj(uᵢ)·vᵢ`.

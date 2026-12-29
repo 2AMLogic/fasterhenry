@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # One pin for the validation venv, shared by the `rust` and `validation`
+  # jobs: the cache keys, the install (tools/pypeec-venv.sh) and its
+  # post-install check all read it, so they cannot drift apart.
+  PYPEEC_VERSION: "5.8.0"
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -143,32 +149,13 @@ jobs:
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # #59 turned the two PyPEEC steps below from silent skips into real
-    # solves. Measured on the two runs that first executed them, hosted
-    # runner speed varies by ~1.8x end to end:
-    #   run 36162393794: plane step 2 min 33 s, ubuntu-latest leg  9 min
-    #   run 36163545213: plane step 4 min 32 s, ubuntu-latest leg 16 min
-    # So 30 would leave only ~1.85x over the slower observation -- thin
-    # enough to go flaky on a slow runner with a cold cargo cache -- while
-    # 45 over-provisions the fast one 5x. 40 is ~2.5x the slowest leg seen:
-    # still a useful hang detector, with room for runner variance.
-    timeout-minutes: 40
-    env:
-      # One pin for the validation venv: the cache key, the install and the
-      # post-install check below all read it, so they cannot drift apart.
-      PYPEEC_VERSION: "5.8.0"
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
     steps:
       - uses: actions/checkout@v4
-      # The gate assertion's own fail-closed path is exercised only by its
-      # self-test; run it here so a regressed helper fails in ~1 s, before the
-      # build, in the same job as the assert-gate-ran.sh call sites it guards.
-      - name: gate-assertion self-test
-        if: matrix.os == 'ubuntu-latest'
-        run: ./tools/test_assert_gate_ran.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -186,10 +173,75 @@ jobs:
         run: cargo build --workspace --all-targets
       - name: test
         run: cargo test --workspace
+      # The PyPEEC spiral oracle also runs on ubuntu-24.04-arm so Linux ARM
+      # keeps an independent validation cross-check; ubuntu-latest's full
+      # release/PyPEEC validation suite runs in parallel in the `validation`
+      # job below.
+      - name: pypeec venv cache key
+        id: pypeec-venv-key
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: |
+          set -euo pipefail
+          py="$(python3 -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])')"
+          echo "key=pypeec-venv-${{ matrix.os }}-py$py-pypeec$PYPEEC_VERSION-v1" >> "$GITHUB_OUTPUT"
+      - name: restore the PyPEEC venv
+        id: pypeec-venv-cache
+        if: matrix.os == 'ubuntu-24.04-arm'
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/pypeec-venv
+          key: ${{ steps.pypeec-venv-key.outputs.key }}
+      - name: prepare the PyPEEC venv (cache restore, else clean install)
+        if: matrix.os == 'ubuntu-24.04-arm'
+        env:
+          CACHE_HIT: ${{ steps.pypeec-venv-cache.outputs.cache-hit }}
+        run: ./tools/pypeec-venv.sh
+      - name: save the PyPEEC venv
+        if: matrix.os == 'ubuntu-24.04-arm' && github.ref == 'refs/heads/main' && steps.pypeec-venv-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/pypeec-venv
+          key: ${{ steps.pypeec-venv-key.outputs.key }}
+      - name: validation reference (PyPEEC) + assert the gate ran
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: |
+          set -euo pipefail
+          /tmp/pypeec-venv/bin/python tools/pypeec_reference.py \
+            --out "$GITHUB_WORKSPACE/target/pypeec_reference.json"
+          FASTERHENRY_PYPEEC_REFERENCE="$GITHUB_WORKSPACE/target/pypeec_reference.json" \
+            cargo test -p fasterhenry --test spiral_validation -- --nocapture 2>&1 \
+            | tee target/spiral-validation.log
+          ./tools/assert-gate-ran.sh target/spiral-validation.log \
+            "SPIRAL GATE PASSED" 1 "spiral_validation PyPEEC gates"
+
+  validation:
+    # Heavy ubuntu-latest-only release/PyPEEC/export validation gates, split
+    # out of `Rust (ubuntu-latest)` so they run in parallel with the cross-OS
+    # fmt/clippy/build/test matrix instead of serialising behind it.
+    name: Validation & performance (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # The gate assertion's own fail-closed path is exercised only by its
+      # self-test; run it here so a regressed helper fails in ~1 s, before the
+      # build, in the same job as the assert-gate-ran.sh call sites it guards.
+      - name: gate-assertion self-test
+        run: ./tools/test_assert_gate_ran.sh
+      - name: PyPEEC venv installer self-test
+        run: ./tools/test_pypeec_venv.sh
+      - uses: dtolnay/rust-toolchain@stable
+      # PR branches restore main's cache but never save their own -- every PR
+      # can already restore what main saved, so a PR-branch save buys nothing
+      # but churn (and this repo sits at the 10 GB per-repo cache cap).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: validation
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The 2 000-filament budget is defined on ubuntu-latest and only means
-      # something optimized, so it is an ignored test run here in release mode.
+      # something optimized, so it is an ignored test run here in release mode
+      # with full `[profile.release]` LTO.
       - name: performance smoke (2 000 filaments < 10 s, release)
-        if: matrix.os == 'ubuntu-latest'
         run: cargo test --release -p fasterhenry --test perf_smoke -- --ignored --nocapture --test-threads=1
       # The 1 THz refinement study (issue #353): seven dense solves of up to
       # 2 352 filaments, ignored and run here in release mode for the same
@@ -200,7 +252,6 @@ jobs:
       # ran"). No reference and no venv: the study is self-consistency of one
       # engine under refinement.
       - name: high-frequency refinement study (1 THz, release) + assert the gate ran
-        if: matrix.os == 'ubuntu-latest'
         run: |
           set -euo pipefail
           cargo test --release -p fasterhenry --test refinement_study \
@@ -216,11 +267,10 @@ jobs:
       # different wheels). Bump the trailing salt to evict every entry.
       - name: pypeec venv cache key
         id: pypeec-venv-key
-        if: startsWith(matrix.os, 'ubuntu')
         run: |
           set -euo pipefail
           py="$(python3 -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])')"
-          echo "key=pypeec-venv-${{ matrix.os }}-py$py-pypeec$PYPEEC_VERSION-v1" >> "$GITHUB_OUTPUT"
+          echo "key=pypeec-venv-ubuntu-latest-py$py-pypeec$PYPEEC_VERSION-v1" >> "$GITHUB_OUTPUT"
       # actions/cache@v4 has no save-if equivalent, so the restore/save split
       # rust-cache does internally is done explicitly here with two actions:
       # this step only ever restores (every ref); the save step below is
@@ -228,45 +278,16 @@ jobs:
       # own save buys nothing but churn against the 10 GB per-repo cache cap.
       - name: restore the PyPEEC venv
         id: pypeec-venv-cache
-        if: startsWith(matrix.os, 'ubuntu')
         uses: actions/cache/restore@v4
         with:
           path: /tmp/pypeec-venv
           key: ${{ steps.pypeec-venv-key.outputs.key }}
-      # A restored venv is used only if it passes the same check a fresh one
-      # has to pass; anything else is thrown away and installed clean, so a
-      # bad cache entry costs a slow run, never a broken gate. It has to be
-      # checked: actions/cache writes its entry in a post step that runs even
-      # when the job failed, so a half-installed venv can outlive a failed
-      # install and be restored here on a later run.
+      # The same installer the `rust` job's ARM leg runs; a restored venv is
+      # used only if it validates (tools/pypeec-venv.sh has the why).
       - name: prepare the PyPEEC venv (cache restore, else clean install)
-        if: startsWith(matrix.os, 'ubuntu')
         env:
           CACHE_HIT: ${{ steps.pypeec-venv-cache.outputs.cache-hit }}
-        run: |
-          set -euo pipefail
-          venv=/tmp/pypeec-venv
-          # Written last, after a *complete* install -- a tree without it is
-          # partial by definition, whatever else it happens to contain.
-          stamp="$venv/.ci-install-complete"
-          venv_ok() {
-            [ -x "$venv/bin/python" ] || return 1
-            [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$PYPEEC_VERSION" ] || return 1
-            "$venv/bin/python" -c 'import sys, importlib.metadata as md; import pypeec; sys.exit(0 if md.version("pypeec") == sys.argv[1] else 1)' "$PYPEEC_VERSION"
-          }
-          if venv_ok; then
-            echo "pypeec venv: restored from cache in ${SECONDS}s (pypeec $PYPEEC_VERSION)"
-            exit 0
-          fi
-          if [ "$CACHE_HIT" = 'true' ]; then
-            echo "::warning::cached pypeec venv failed validation -- installing clean. The bad entry stays until its key expires; bump the salt in 'pypeec venv cache key' to evict it now."
-          fi
-          rm -rf "$venv"
-          python3 -m venv "$venv"
-          "$venv/bin/pip" install -q "pypeec==$PYPEEC_VERSION"
-          "$venv/bin/python" -c 'import sys, importlib.metadata as md; import pypeec; sys.exit(0 if md.version("pypeec") == sys.argv[1] else 1)' "$PYPEEC_VERSION"
-          printf '%s' "$PYPEEC_VERSION" > "$stamp"
-          echo "pypeec venv: clean install in ${SECONDS}s (pypeec $PYPEEC_VERSION)"
+        run: ./tools/pypeec-venv.sh
       # actions/cache@v4 has no save-if input, so (unlike rust-cache above)
       # the save is its own explicit step, restricted to main for the same
       # reason: a PR-branch save buys nothing but churn. `cache-hit != 'true'`
@@ -274,14 +295,13 @@ jobs:
       # key -- actions/cache/save errors on an existing key, where the old
       # combined actions/cache@v4 step silently no-op'd the same case.
       - name: save the PyPEEC venv
-        if: startsWith(matrix.os, 'ubuntu') && github.ref == 'refs/heads/main' && steps.pypeec-venv-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.pypeec-venv-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: /tmp/pypeec-venv
           key: ${{ steps.pypeec-venv-key.outputs.key }}
       # The validation oracle regenerates the PyPEEC reference here (nothing
       # generated is committed) and asserts the comparison actually ran.
-      # Linux legs only: pypeec wheels are not needed elsewhere.
       #
       # The reference path is absolute. `cargo test` runs an integration
       # test with its *package* directory as the cwd, so a workspace-relative
@@ -293,7 +313,6 @@ jobs:
       # Stderr is folded in so the skip reason -- an `eprintln!`, invisible to
       # a stdout-only log -- reaches a human reading the failed run.
       - name: validation reference (PyPEEC) + assert the gate ran
-        if: startsWith(matrix.os, 'ubuntu')
         run: |
           set -euo pipefail
           /tmp/pypeec-venv/bin/python tools/pypeec_reference.py \
@@ -306,7 +325,6 @@ jobs:
       # The MAT v4 export round-trips through scipy.io.loadmat with values
       # identical to the JSON output (structure check lives in the Rust tests).
       - name: output formats (scipy loadmat vs JSON)
-        if: matrix.os == 'ubuntu-latest'
         run: |
           set -euo pipefail
           cargo run -q -p fasterhenry-cli -- run fasterhenry-cli/tests/data/spiral.inp \
@@ -332,9 +350,10 @@ jobs:
       # the cir greps below make sure those stamps are really in the export.
       # The marker is counted so a skipped comparison cannot pass.
       - name: SPICE export (ngspice vs JSON, 1- and 2-port)
-        if: matrix.os == 'ubuntu-latest'
         run: |
           set -euo pipefail
+          # Pin validation must also run when Python assertions are disabled.
+          /tmp/pypeec-venv/bin/python -O -m unittest discover -s tools -p test_spice_testbench.py
           sudo apt-get install -y ngspice
           for deck in spiral twobar; do
             cargo run -q -p fasterhenry-cli -- run "fasterhenry-cli/tests/data/$deck.inp" \
@@ -348,29 +367,66 @@ jobs:
           } 2>&1 | tee target/spice-check.log
           ./tools/assert-gate-ran.sh target/spice-check.log \
             "ngspice stamp vs JSON: [12] ports checked" 2 "SPICE export ngspice comparisons"
+      # The broadband export from the modal reduction (#525): an AC sweep of
+      # both decks with every mode and with modes left out, a ramp transient
+      # of the one-port, and the single-frequency stamp as the negative
+      # control, which must fail the same band check.
+      - name: SPICE broadband export (ngspice AC band and transient)
+        run: |
+          set -euo pipefail
+          for deck in spiral twobar; do
+            for tol in 0 1e-3; do
+              cargo run -q -p fasterhenry-cli -- run "fasterhenry-cli/tests/data/$deck.inp" \
+                --freq 1e6 1e9 7 --json "target/$deck-band.json" \
+                --spice "target/$deck-stamp.cir" \
+                --spice-broadband "target/$deck-$tol.cir" --spice-band 1e6 1e9 --spice-tol "$tol"
+            done
+          done
+          check() { /tmp/pypeec-venv/bin/python tools/spice_broadband_check.py "$@"; }
+          {
+            for deck in spiral twobar; do
+              check ac "target/$deck-band.json" "target/$deck-0.cir" 1e-6
+              check ac "target/$deck-band.json" "target/$deck-1e-3.cir" 1e-3 --expect-dropped
+              check ac "target/$deck-band.json" "target/$deck-stamp.cir" 1e-3 --expect-fail
+            done
+            check tran target/spiral-0.cir
+            check tran target/spiral-1e-3.cir
+          } 2>&1 | tee target/spice-broadband-check.log
+          ./tools/assert-gate-ran.sh target/spice-broadband-check.log \
+            "ngspice broadband vs JSON: [12] ports" 4 "broadband SPICE AC comparisons"
+          ./tools/assert-gate-ran.sh target/spice-broadband-check.log \
+            "ngspice broadband negative control" 2 "broadband SPICE negative controls"
+          ./tools/assert-gate-ran.sh target/spice-broadband-check.log \
+            "ngspice broadband transient" 2 "broadband SPICE transients"
       # The ground-plane PyPEEC gates: the slotted-vs-solid differential
       # and the graded contact-region separation differential (issue #36),
       # on both solvers (contact terms cancel on each). Release mode, for
       # the 96x64 slot grid and the 48x32 fully-fine contact reference --
       # the latter is minutes unoptimized, so it skips itself in a debug
       # build and the marker counts below are what make it run at all.
-      # ubuntu-latest only; it needs the venv above.
       - name: validation reference (PyPEEC planes) + assert the gates ran
-        if: matrix.os == 'ubuntu-latest'
         run: |
           set -euo pipefail
-          /tmp/pypeec-venv/bin/python tools/pypeec_reference.py \
-            --fixture plane --voxel-um 5.0 \
-            --out "$GITHUB_WORKSPACE/target/pypeec_plane.json"
-          /tmp/pypeec-venv/bin/python tools/pypeec_reference.py \
-            --fixture plane-solid --voxel-um 5.0 \
-            --out "$GITHUB_WORKSPACE/target/pypeec_plane_solid.json"
-          /tmp/pypeec-venv/bin/python tools/pypeec_reference.py \
-            --fixture contact --voxel-um 5.0 \
-            --out "$GITHUB_WORKSPACE/target/pypeec_contact.json"
-          /tmp/pypeec-venv/bin/python tools/pypeec_reference.py \
-            --fixture contact-near --voxel-um 5.0 \
-            --out "$GITHUB_WORKSPACE/target/pypeec_contact_near.json"
+          # Four independent PyPEEC voxel solves; run in parallel across the
+          # runner's 4 vCPUs with single-threaded BLAS to avoid oversubscription.
+          pids=()
+          for pair in \
+            "plane:$GITHUB_WORKSPACE/target/pypeec_plane.json" \
+            "plane-solid:$GITHUB_WORKSPACE/target/pypeec_plane_solid.json" \
+            "contact:$GITHUB_WORKSPACE/target/pypeec_contact.json" \
+            "contact-near:$GITHUB_WORKSPACE/target/pypeec_contact_near.json"; do
+            fixture="${pair%%:*}"
+            out="${pair#*:}"
+            OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+              /tmp/pypeec-venv/bin/python tools/pypeec_reference.py \
+                --fixture "$fixture" --voxel-um 5.0 --out "$out" &
+            pids+=($!)
+          done
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          [ "$status" -eq 0 ] || exit "$status"
           # Every path is absolute, like the cross-section gate below: an
           # integration test runs with its *package* directory as the cwd,
           # so a workspace-relative `target/...` resolves under
@@ -392,7 +448,6 @@ jobs:
       # asserted positively: all four reference-backed tests must print their
       # PASSED marker, so a skip on any path cannot look like a pass.
       - name: validation reference (2-D cross-section) + assert all gates ran
-        if: matrix.os == 'ubuntu-latest'
         run: |
           set -euo pipefail
           /tmp/pypeec-venv/bin/python tools/cross_section_reference.py \
@@ -414,6 +469,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Repo Skills branch pruning and release bump
+        run: |
+          ./tools/test_prune_reviewed_branch.sh
+          python3 -m unittest tools/test_release_version.py
       # Nothing here uploads anything: every publish command carries --dry-run,
       # and the job has no registry token. The real publish is an operator step.
       - name: Package contents (allowlist, both crates)
@@ -459,7 +518,7 @@ jobs:
           # Start from an empty target/package so the glob below matches exactly
           # the tarball this step builds, never a stale one from an earlier run.
           rm -rf target/package
-          cargo package --workspace --no-verify
+          cargo package -p fasterhenry -p fasterhenry-cli --no-verify
           for crate in fasterhenry fasterhenry-cli; do
             tarball="$(ls target/package/"$crate"-[0-9]*.crate)"
             root="$(basename "$tarball" .crate)"

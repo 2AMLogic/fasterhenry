@@ -24,16 +24,15 @@ the full-width figures and let CSS show one.
 import math
 from html import escape
 
-# (light, dark) literal values for the standalone files. The inline charts use
-# the site tokens in site.css whose values are the same pairs.
+# Canonical 2AM Logic nocturnal bench tokens for inline and standalone SVGs.
 PALETTE = {
-    "fg":     ("#171c24", "#e6e9ee"),   # --fg: tick and title text
-    "muted":  ("#525c69", "#a3acb9"),   # --muted: guides, secondary text
-    "frame":  ("#6f7885", "#7c8697"),   # plot frame
-    "grid":   ("#d9dde3", "#2a313b"),   # --line: grid lines
-    "s1":     ("#a8400c", "#f0935a"),   # --copper: first series (R, dense)
-    "s2":     ("#0b5cad", "#7db8ff"),   # --link: second series (L, iterative)
-    "bg":     ("#ffffff", "#0f1318"),   # --bg: what the series must contrast with
+    "fg":     "#c6cdd6",   # --fog-200: tick and title text
+    "muted":  "#8d97a5",   # --fog-400: guides, secondary text
+    "frame":  "#8d97a5",   # --fog-400: plot frame
+    "grid":   "#232a36",   # --night-700: grid lines
+    "s1":     "#ffa028",   # --neon-orange: first series (R, dense)
+    "s2":     "#3ee0e8",   # --neon-cyan: second series (L, iterative)
+    "bg":     "#0b0e13",   # --night-950: nocturnal background
 }
 
 CLASSES = {   # class -> (property, palette key)
@@ -46,15 +45,15 @@ CLASSES = {   # class -> (property, palette key)
 }
 
 
-def _rules(i):
-    return "".join(f".{c}{{{prop}:{PALETTE[key][i]}}}" for c, (prop, key) in CLASSES.items())
+def _rules():
+    return "".join(f".{c}{{{prop}:{PALETTE[key]}}}" for c, (prop, key) in CLASSES.items())
 
 
 STANDALONE_STYLE = (
-    "<style>.cu,.ct,.sb{fill:none}.cu{stroke-linecap:square}.pl{fill:#a8400c;fill-opacity:.2;fill-rule:evenodd}"
+    "<style>.cu,.ct,.sb{fill:none}.cu{stroke-linecap:square}.pl{fill:#ffa028;fill-opacity:.2;fill-rule:evenodd}"
     ".ct{stroke-dasharray:4 3}.fr,.gr,.s1,.s2,.gd,.ln{fill:none}.fr,.gr,.gd{stroke-width:1}.s1,.s2,.ln{stroke-width:2.5;stroke-linejoin:round}"
     ".dt{stroke:none}.gd{stroke-dasharray:5 4}.b{font-weight:600}"
-    + _rules(0) + "@media (prefers-color-scheme:dark){.pl{fill:#f0935a}" + _rules(1) + "}</style>")
+    + _rules() + "</style>")
 
 # ---- sizes ------------------------------------------------------------------
 
@@ -73,7 +72,7 @@ def open_svg(W, H, uid, title, desc, fs, cls="chart", standalone=False, extra=""
     file, the embedded style. The caller appends the body and calls close_svg."""
     t, d = uid_ids(uid)
     o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" class="{cls}" role="img" '
-         f'aria-labelledby="{t}" aria-describedby="{d}" font-family="system-ui,sans-serif" font-size="{fs}"{extra}>',
+         f'aria-labelledby="{t}" aria-describedby="{d}" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="{fs}"{extra}>',
          f'<title id="{t}">{escape(title, quote=False)}</title>',
          f'<desc id="{d}">{escape(desc, quote=False)}</desc>']
     if standalone:
@@ -141,21 +140,27 @@ def freq_panel(x0, y0, w, h, fs, vals, color, title, ylo, yhi, yticks, fsz):
     return o, px
 
 
-def rl_figure(series, title, desc, uid, layout=WIDE, standalone=False, r_axis=None, l_axis=None):
+def rl_figure(series, title, desc, uid, layout=WIDE, standalone=False, r_axis=None, l_axis=None, mutual_series=None):
     """R(f) over L(f) of a series [{f_hz, r_ohm, l_h}] on a shared log-frequency
-    axis. `r_axis` / `l_axis` = (lo, hi, ticks) pin a panel's range; otherwise
+    axis, plus an optional L12(f) / coupling k panel for multi-port entries.
+    `r_axis` / `l_axis` = (lo, hi, ticks) pin a panel's range; otherwise
     it is axis_range(). Units are in the panel titles."""
     fs = [p["f_hz"] for p in series]
     r = [p["r_ohm"] * 1e3 for p in series]   # mOhm
     l = [p["l_h"] * 1e9 for p in series]     # nH
     W, fsz, x0, ph = layout["W"], layout["fs"], layout["left"], layout["ph"]
     w = W - x0 - layout["right"]
+    gap = 14 + fsz + 8
     y1 = 8 + fsz + 8
-    y2 = y1 + ph + 14 + fsz + 8
-    H = y2 + ph + fsz + 12 + 8
+    y2 = y1 + ph + gap
+    y_last = y2
+    if mutual_series:
+        y3 = y2 + ph + gap
+        y_last = y3
+    H = y_last + ph + fsz + 12 + 8
     o = open_svg(W, H, uid, title, desc, fsz, f'chart {layout["name"]}', standalone)
 
-    def axis(vals, given):
+    def axis(vals, given=None):
         if given:
             return given
         lo, hi = axis_range(vals)
@@ -166,7 +171,14 @@ def rl_figure(series, title, desc, uid, layout=WIDE, standalone=False, r_axis=No
     pa, _ = freq_panel(x0, y1, w, ph, fs, r, "s1", "R, mΩ", a[0], a[1], a[2], fsz)
     pb, px = freq_panel(x0, y2, w, ph, fs, l, "s2", "L, nH", b[0], b[1], b[2], fsz)
     o += pa + pb
-    lab_y = y2 + ph + fsz + 6
+    if mutual_series:
+        m_nh = [p["l12_h"] * 1e9 for p in mutual_series]
+        ks = [p["k"] for p in mutual_series]
+        c = axis(m_nh)
+        k_tag = f"k = {ks[0]:.3f}" if abs(ks[-1] - ks[0]) < 5e-4 else f"k {ks[0]:.3f}→{ks[-1]:.3f}"
+        pm, _ = freq_panel(x0, y3, w, ph, fs, m_nh, "s2", f"L₁₂, nH ({k_tag})", c[0], c[1], c[2], fsz)
+        o += pm
+    lab_y = y_last + ph + fsz + 6
     for d in range(6, 10):
         o.append(f'<text class="tx" x="{px(10**d):.1f}" y="{lab_y}" text-anchor="middle">{FREQ_LABELS[d]}</text>')
     return close_svg(o)

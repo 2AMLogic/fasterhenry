@@ -15,8 +15,14 @@ RUNS runs), and writes under site/assets/gallery/
     <id>_geometry.svg
                     top-view sketch drawn from the deck's own node coordinates
 
+and, from the `spiral` entry, site/assets/hero-spiral.svg: the landing page's
+hero figure (site/gen_hero.py draws the same series on fixed axes), committed
+because README.md embeds it. One run therefore updates the Gallery card and
+the hero figure together.
+
 `--no-run` skips the engine: it keeps the series and timings already in
-gallery.json and regenerates only the derived fields and every SVG.
+gallery.json and regenerates only the derived fields and every SVG, the hero
+figure included.
 
 A deck that does not run is recorded with status "failed" and its error text
 (the page shows it) and the script exits non-zero; it is never dropped
@@ -32,12 +38,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "site"))
 import charts
+import gen_hero
 from charts import axis_range, nice_ticks, MIN_REL_SPAN   # noqa: F401  (re-exported for tests)
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = "fasterhenry-cli/tests/data"
 DECKS = ["spiral", "twobar", "plane_fasthenry", "plane_extension", "plane_decay_rect", "plane_decay_extension"]
 OUT = ROOT / "site/assets/gallery"
+HERO_SVG = ROOT / "site/assets/hero-spiral.svg"   # the landing page's hero figure (gen_hero.ENTRY)
 FREQ = ("1e6", "1e9", "10")
 RUNS = 3
 CMD = "fasterhenry {deck} --freq 1e6 1e9 10 --json out.json"
@@ -67,6 +75,22 @@ def series_from_result(res, port=0):
     for f, mat in zip(res["frequencies_hz"], res["impedance_ohm"]):
         z = mat[port][port]
         out.append({"f_hz": f, "r_ohm": z["re"], "l_h": z["im"] / (2 * math.pi * f)})
+    return out
+
+
+def mutual_from_result(res, p1=0, p2=1):
+    """Mutual inductance L_12(f) [H] and coupling k(f) = L_12 / sqrt(L_11 * L_22) for >= 2 ports."""
+    if len(res.get("ports", [])) < 2:
+        return None
+    out = []
+    for f, mat in zip(res["frequencies_hz"], res["impedance_ohm"]):
+        omega = 2 * math.pi * f
+        l11 = mat[p1][p1]["im"] / omega
+        l22 = mat[p2][p2]["im"] / omega
+        l12 = mat[p1][p2]["im"] / omega
+        denom = math.sqrt(l11 * l22) if l11 > 0 and l22 > 0 else 0.0
+        k = l12 / denom if denom > 0 else 0.0
+        out.append({"f_hz": f, "l12_h": l12, "k": k})
     return out
 
 
@@ -100,6 +124,9 @@ def entry(binary, name):
     e.update(status="ok", wall_time_s=statistics.median(times), wall_time_runs=RUNS,
              fasterhenry_version=prov["fasterhenry_version"], counts=prov["counts"],
              ports=len(res["ports"]), series=series_from_result(res))
+    mutual = mutual_from_result(res)
+    if mutual is not None:
+        e["mutual_series"] = mutual
     return e
 
 
@@ -225,21 +252,30 @@ def geometry_svg(geom, title, uid="g", standalone=True):
 
 
 def rl_title(e):
+    if e.get("mutual_series"):
+        return f'{e["title"]}: port 1 self-impedance and mutual coupling L₁₂ (k), 1 MHz to 1 GHz'
     return f'{e["title"]}: port 1 self-impedance, 1 MHz to 1 GHz'
 
 
 def rl_desc(e):
     s = e["series"]
     r, l = [p["r_ohm"] * 1e3 for p in s], [p["l_h"] * 1e9 for p in s]
-    return (f"Computed by fasterhenry. Resistance goes from {r[0]:.4g} to {r[-1]:.4g} milliohms; "
+    base = (f"Computed by fasterhenry. Resistance goes from {r[0]:.4g} to {r[-1]:.4g} milliohms; "
             f"inductance from {l[0]:.4g} to {l[-1]:.4g} nanohenries.")
+    ms = e.get("mutual_series")
+    if ms:
+        m0, m1 = ms[0]["l12_h"] * 1e9, ms[-1]["l12_h"] * 1e9
+        k0, k1 = ms[0]["k"], ms[-1]["k"]
+        base += f" Mutual inductance L₁₂ goes from {m0:.4g} to {m1:.4g} nanohenries (coupling k from {k0:.3f} to {k1:.3f})."
+    return base
 
 
 def svg(e, layout=charts.WIDE, standalone=True, uid=None):
     """R(f)/L(f) figure of an entry. Default: the standalone wide file; the site
     inlines the compact layout with standalone=False (see render.gallery_body)."""
     uid = uid or f'g-{e.get("id", "x")}'
-    return charts.rl_figure(e["series"], rl_title(e), rl_desc(e), uid, layout, standalone)
+    return charts.rl_figure(e["series"], rl_title(e), rl_desc(e), uid, layout, standalone,
+                            mutual_series=e.get("mutual_series"))
 
 
 def main():
@@ -272,7 +308,12 @@ def main():
         else:
             print(f'FAILED {e["id"]}: {e["error"]}', file=sys.stderr)
     (OUT / "gallery.json").write_text(json.dumps({"machine": machine, "entries": entries}, indent=2) + "\n")
-    print(f"wrote {OUT.relative_to(ROOT)}/gallery.json and {sum(e['status']=='ok' for e in entries)} figure(s)", file=sys.stderr)
+    # The hero figure is rewritten only from a successful run: a failed deck leaves the
+    # last good figure in place and exits non-zero below (and fails the site build).
+    hero = next((e for e in entries if e["id"] == gen_hero.ENTRY and e["status"] == "ok"), None)
+    if hero:
+        HERO_SVG.write_text(gen_hero.figure(hero, standalone=True) + "\n")
+    print(f"wrote {os.path.relpath(OUT, ROOT)}/gallery.json and {sum(e['status']=='ok' for e in entries)} figure(s)", file=sys.stderr)
     sys.exit(1 if any(e["status"] != "ok" for e in entries) else 0)
 
 

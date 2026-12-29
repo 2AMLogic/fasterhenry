@@ -20,6 +20,145 @@ enforces this over every published document.
 
 ### Added
 
+- `--spice-broadband OUT_CIR --spice-band FMIN FMAX [--spice-tol REL]`
+  writes a SPICE subcircuit valid over a band, from the modal reduction of
+  the dense path (issue #525), keeping only the modes the error needs. The
+  library gains `MeshSystem::broadband_circuit`,
+  `ModalReduction::mode_circuit` and the `fasterhenry::solve::broadband`
+  module. Dense path only; `--spice` is unchanged.
+  [Limits](https://github.com/2AMLogic/fasterhenry/blob/main/docs/output-formats.md).
+
+- JSON problems can combine named ground planes with conductivity models
+  on wires (issue #526). [The input guide](https://github.com/2AMLogic/fasterhenry/blob/main/docs/input-format.md#planes)
+  covers holes, graded contacts, equipotential patches and connections
+  from ports and segments. Each plane bar uses one filament, the plane's
+  own conductivity and the default coupling group. All planes together are
+  limited to 1,000,000 cells. `GroundPlane::live_bars` and
+  `Problem::resolved_filament_count` count bars and filaments without
+  building the planes, and the browser build checks its cap that way.
+
+- `fasterhenry::Geometry` carries **ties**: pairs of distinct nodes that
+  are one electrical node, as an ideal connection between them would make
+  them. `Geometry::add_tie`, `Geometry::ties` and
+  `Geometry::electrical_nodes` (`Geometry::from_parts_with_ties` builds
+  one from parts), and the loop basis routes current through them, so
+  conductors that meet only through a tie are connected (issue #541). A
+  JSON problem states them as `geometry.ties`, a list of node-index pairs;
+  the key is left out when there are none, so existing documents and decks
+  read unchanged. [The input guide](https://github.com/2AMLogic/fasterhenry/blob/main/docs/input-format.md#ties)
+  documents the key.
+
+### Changed
+
+- **Rust API break** for `fasterhenry_cli::Problem` struct literals. Add
+  `planes: vec![]` and `plane_connections: vec![]` for a problem without
+  plane declarations. Existing JSON documents and decks need no changes.
+
+- Deck reader: `.equiv` on two **defined** nodes joins them electrically
+  without moving either (issue #541). A segment or port endpoint keeps
+  the position of the node it names, whatever the order of the names and
+  whether the directive stands before or after the segments; the join
+  reaches the solve as a tie. Previously every later name was relocated
+  onto the first defined one, which moved a conductor's end point onto
+  the other node: two parallel 1 m copper bars shorted by `.equiv N2 N4`
+  read 862.3 nH, where the ideal tie gives 1239.3 nH. A point in a plane
+  footprint can connect a lead to a cell through `.equiv` alone. A joined
+  set holding an explicit in-plane name still lands there as a whole.
+  Pseudonyms keep their previous behavior. A segment whose two ends are
+  joined is now a conductor shorted at both ends instead of a
+  zero-length error on its `E` line. `counts.nodes` in a result counts
+  every declared node that a reference keeps.
+
+## [0.2.1] - 2026-12-24
+
+### Added
+
+- **Faster multi-frequency dense sweeps** through a modal reduction of the
+  internal-loop system (issue #509). `fasterhenry::MeshSystem::sweep`
+  now reduces the real, frequency-independent pencil `(R_ee, L_ee)` once —
+  `R_ee = C Cᵀ`, `C⁻¹ L_ee C⁻ᵀ = Q Λ Qᵀ`, the symmetric-definite reduction
+  of Golub & Van Loan — and evaluates every frequency from it at
+  `O(m · p²)`, where it used to factorize the complex `Z_ee(ω)` at each one
+  (`O(m³)` per frequency). It does so from
+  `fasterhenry::MODAL_CROSSOVER_FREQUENCIES` (16) nonzero frequencies on,
+  where the one reduction costs less than that many factorizations
+  (measured in [`docs/benchmarks.md`](https://github.com/2AMLogic/fasterhenry/blob/main/docs/benchmarks.md):
+  1.8–2.0× at 20 frequencies and 3.8–4.8× at 50 on 500–2 500 internal
+  loops); below that, at zero frequency, and whenever the reduction is
+  rejected (an indefinite `R_ee`, an eigensolve out of iterations, a
+  significantly negative eigenvalue, a non-finite value, excessive cancellation,
+  or insufficient working memory) the direct path
+  runs as before and remains the reference. `Z(ω)` and `--currents` agree
+  with the direct path to `1e-11` or better on the crate's fixtures, from
+  1 mHz to 1 THz.
+- `fasterhenry::MeshSystem::reduce` and
+  `fasterhenry::MeshSystem::reduce_for` prepare that reduction explicitly
+  as a `fasterhenry::ModalReduction`, with `impedance`, `currents` and
+  `sweep`. The CLI and Workbench call `MeshSystem::sweep_for_currents`
+  to time one preparation attempt and reuse its result for both the sweep
+  and the current output, including direct fallback. The reduction
+  borrows the system and holds the back-transform to internal loop
+  currents (`8 m_b²` bytes per block); drop it to free them.
+  `fasterhenry::MeshSystem::sweep_direct` is the direct sweep at any
+  length, the reference the modal sweep is measured and checked against.
+- **Connected blocks**: assembly partitions the internal loops into the
+  connected components of their coupling graph — orthogonal segments do not
+  couple, so a Manhattan geometry splits into its `x`- and `y`-directed
+  loops, and a `.couples` truncation can split further
+  (`fasterhenry::MeshSystem::internal_loop_components`). Both paths factor
+  or reduce each block on its own, `O(Σ m_b³)` instead of `O((Σ m_b)³)`,
+  with the same result to rounding (the direct LU, bit for bit). An entry
+  counts as a coupling only if it is nonzero.
+
+- `fasterhenry_cli::currents_frequency_summary` and
+  `fasterhenry_cli::currents_block` build the `currents` JSON block (issue
+  #505): the first is one solved frequency's summary (frequency, power
+  balance, per-conductor peak `|J|`, per-segment sums), the second wraps
+  such summaries, for an excitation, in the block's `excitation` /
+  `power_convention` / `by_frequency` shape. They are the block's one
+  construction: `run_with_currents_excitation` returns what they build,
+  and the Workbench's CLI JSON export calls the same two functions instead
+  of a copy of its own. The JSON of either is unchanged.
+- `fasterhenry_cli::AssembledSystem` and `fasterhenry_cli::assemble_system`
+  are the one dispatch of the two solve paths once a problem is assembled
+  (issue #516): `assemble_system` carries out `solver_for`'s decision, and
+  the system it returns answers `solver`, `filaments` and `warnings` for
+  both paths. `sweep_for_currents` returns the sweep and a `SweepCurrents`
+  handle that solves currents on the same assembled system, reusing any
+  modal reduction the sweep prepared. The CLI and Workbench both use this
+  dispatch for their existing output formats.
+- `--excitation <PHASORS>` gives `--currents` any multi-port current
+  excitation (issue #500): one peak phasor per port, in amperes and in port
+  order, each a real literal (`1`, `-1`, `2.5e-3`), rectangular `0+1j` /
+  `1-2j` or pure imaginary `1j`. Until now the CLI hardcoded 1 A into port 1
+  with the other ports open, so a return conductor's crowding could not be
+  inspected under differential (`1,-1`), common-mode (`1,1`),
+  port-2-only (`0,1`) or quadrature (`1,0+1j`) excitation — all of which
+  `fasterhenry::MeshSystem::currents` and `IterativeSystem::currents` could
+  already solve. The phasors must number exactly as the problem has ports
+  and be finite; a mismatch, a non-finite or malformed entry, a portless
+  problem, or `--excitation` without `--currents`, is a named error and
+  nothing is solved. The library entry point is
+  `fasterhenry_cli::run_with_currents_excitation`, which validates an
+  explicit excitation before anything is assembled;
+  `run_with_currents` is unchanged. The impedance sweep, `Zc.mat` and the
+  SPICE stamp do not depend on the excitation.
+- **Change in the `currents` JSON block**: `excitation` is now the phasor
+  applied, as one numeric `[re, im]` pair (amperes, peak) per port in port
+  order — `[[1.0, 0.0], [0.0, 0.0]]` for the default on a two-port deck —
+  where it was the descriptive string `"1 A (peak phasor) into port 1,
+  other ports open"`. A consumer reading that string must read the array
+  instead. The schema is in
+  [`docs/output-formats.md`](https://github.com/2AMLogic/fasterhenry/blob/main/docs/output-formats.md).
+
+## [0.2.0] - 2026-12-08
+
+### Added
+
+- `homepage = "https://fasterhenry.org"` added to workspace crate manifests for
+  crates.io discovery, alongside the `fasterhenry-wasm` (`wasm32-wasip1`,
+  `publish = false`) in-browser PEEC & 3-D current-crowding workbench at
+  <https://fasterhenry.org/workbench/>.
 - Every PyPEEC validation reference now declares the geometry it solved,
   and every gate checks it before comparing an impedance (issue #369).
   Each fixture gated in `docs/validation.md` is defined twice — once by the
@@ -93,43 +232,40 @@ enforces this over every published document.
   published `include` allowlist, so the links are absolute. Run them with
   `cargo run --example two_port` and `cargo run --release --example iterative`
   (the pFFT path is ~35× slower in a debug build).
-
-### Changed
-
-- JSON problem documents: unknown keys are now rejected **everywhere** in the
-  document (issue #365, completing the pass #12 started). `Port` and the four
-  discretization payload structs (`Subdivision`, `Grading`, `AxisGrading`,
-  `SkinDepthGrading`) gain `#[serde(deny_unknown_fields)]`, joining
-  `Problem`, `Node`, `Segment`, `SegmentDef`, `GeometryParts` and `Coupling`.
-  **Breaking wire-format change**: a document that parses today can become an
-  error — an unknown key inside a `ports` entry or inside a `discretization`
-  payload (`uniform`, `per_segment`, `graded`, `skin_depth`,
-  `per_segment_graded`) is now rejected instead of silently ignored. Two
-  consequences beyond the raw rejection: a misspelled optional port key
-  (`"nmae"`) is an error naming the typo, where it previously left the port
-  silently unnamed; and a misspelled required port key (`"positiv"`) is
-  reported as ``unknown field `positiv` `` at the typo's own position, where
-  it previously surfaced as ``missing field `positive` `` at the end of the
-  object. The input format is documented in
-  [docs/input-format.md](https://github.com/2AMLogic/fasterhenry/blob/main/docs/input-format.md).
-
-### Removed
-
-- Ten never-called public accessor methods, removed from the library API
-  under the 0.x break licence (issue #359): `Coupling::segment_groups`,
-  `Coupling::declared_couples`, `IterativeSystem::ports`,
-  `IterativeSystem::gmres_params`, `MeshSystem::ports`, `PairMask::all`,
-  `PairMask::groups`, `PairMask::len`, `PairMask::is_empty` and
-  `PairMask::keeps_everything`. Each was a one-line getter (or, for
-  `PairMask::all`, a convenience constructor) over state the caller already
-  holds, and no caller in this repository — library, CLI, tests, benches or
-  docs — ever called one. Their removal takes nothing with it: the masked
-  assembly path still reads the stored ports and GMRES parameters, and
-  `PairMask::keeps`, `kept_pairs` and `total_pairs` remain.
-
-## [0.2.0] - 2026-11-06
-
-### Added
+- An opt-in conductivity model for JSON problem documents (issue #295): a
+  `conductivity` section — the run and reference temperatures in kelvin, a
+  `size_effects` switch, and one assignment per segment (a `material` of
+  `cu`, `ru` or `co` with its `alpha_per_k`, or `null`) — replaces each
+  assigned segment's σ with an effective conductivity before it is
+  discretized and assembled, once, on the dense path, the iterative path and
+  with `--currents`. The segment's declared σ stays the bulk reference; the
+  material only selects scattering parameters, each read from the
+  publication it cites. The temperature law is
+  `ρ(T) = (1/σ) [1 + α (T − Tref)]` with a user-supplied α — there is no
+  built-in coefficient table; aluminum, tungsten and that table are deferred
+  to #477 until readable sources exist — and with size effects the
+  reference-temperature excess is added once. `cu` wires follow Chawla et
+  al., Phys. Rev. B 84, 235423 (2011), Eq. (6): Dingle's rectangular
+  surface term plus the Mayadas–Shatzkes grain term with its `D/w`
+  correction, as that paper's small-grain sample (λ = 39 nm, p = 0, R =
+  0.30, D = 115 nm), and need a width and a height above 39 nm. `ru` and
+  `co` films follow the diffuse-surface Fuchs–Sondheimer expression with
+  λ = 6.7 and 19.5 nm from Milosevic et al. (IEEE Nanotechnology Symposium
+  2018). The result JSON of a modeled run gains an additive `conductivity`
+  object that echoes, per segment, the model, its assumptions, the
+  temperatures, the reference σ, the coefficient, the material, the
+  dimensions, the scattering inputs and the effective σ. Without a model
+  nothing changes; a model that changes nothing (size effects off at the
+  reference temperature, or a `null` assignment) keeps the declared σ bit
+  for bit; decks are unaffected. Library: the new `fasterhenry_cli::materials`
+  module (`Conductivity`, `Assignment`, `Material`, `ConductivityReport` and
+  `effective_conductivity`, the report the solve applies). `Problem` gains a
+  `conductivity` field, so a struct literal now states it (`conductivity:
+  None`). Units, the expressions, their assumptions and their sources are in
+  the [CLI README](https://github.com/2AMLogic/fasterhenry/blob/main/fasterhenry-cli/README.md#conductivity-model),
+  [`docs/input-format.md`](https://github.com/2AMLogic/fasterhenry/blob/main/docs/input-format.md)
+  and
+  [`docs/output-formats.md`](https://github.com/2AMLogic/fasterhenry/blob/main/docs/output-formats.md).
 
 - Deck reader: under `--fasthenry-compat`, a diagonal `contact trace` is
   accepted (issue #157) and refined as its bounding box padded by `3w/2`,
@@ -470,6 +606,33 @@ enforces this over every published document.
 
 ### Changed
 
+- `Coupling::validate` and `Coupling::truncation_warnings` no longer resolve
+  groups for a coupling that declares no pairs — `Coupling::all_pairs`, and
+  a JSON document with `segment_groups` but no `couples` (issue #431). Such
+  a coupling ignores its group names, so the only error it can produce is
+  `SegmentCountMismatch`; both methods now check that alone and return. The
+  dense assembly calls the warning path before discretizing, and resolving
+  built a groups-squared coupled table only to drop it, so 1,000 distinct
+  tags cost a million-entry table and a transitivity walk per call — now a
+  length comparison. A coupling that declares pairs, including an explicitly
+  empty list, keeps the full validation and warning path, and
+  `Coupling::pair_mask` is unchanged.
+- JSON problem documents: unknown keys are now rejected **everywhere** in the
+  document (issue #365, completing the pass #12 started). `Port` and the four
+  discretization payload structs (`Subdivision`, `Grading`, `AxisGrading`,
+  `SkinDepthGrading`) gain `#[serde(deny_unknown_fields)]`, joining
+  `Problem`, `Node`, `Segment`, `SegmentDef`, `GeometryParts` and `Coupling`.
+  **Breaking wire-format change**: a document that parses today can become an
+  error — an unknown key inside a `ports` entry or inside a `discretization`
+  payload (`uniform`, `per_segment`, `graded`, `skin_depth`,
+  `per_segment_graded`) is now rejected instead of silently ignored. Two
+  consequences beyond the raw rejection: a misspelled optional port key
+  (`"nmae"`) is an error naming the typo, where it previously left the port
+  silently unnamed; and a misspelled required port key (`"positiv"`) is
+  reported as ``unknown field `positiv` `` at the typo's own position, where
+  it previously surfaced as ``missing field `positive` `` at the end of the
+  object. The input format is documented in
+  [docs/input-format.md](https://github.com/2AMLogic/fasterhenry/blob/main/docs/input-format.md).
 - CLI `--spice`: the subcircuit name derived from the input file's stem
   is normalized to one ASCII `[A-Za-z0-9_]` token (every other character,
   including whitespace, newlines, punctuation and non-ASCII, becomes `_`;
@@ -690,6 +853,20 @@ enforces this over every published document.
   code that dispatches on it should fail to compile rather than fall through
   a wildcard.
 
+### Removed
+
+- Ten never-called public accessor methods, removed from the library API
+  under the 0.x break licence (issue #359): `Coupling::segment_groups`,
+  `Coupling::declared_couples`, `IterativeSystem::ports`,
+  `IterativeSystem::gmres_params`, `MeshSystem::ports`, `PairMask::all`,
+  `PairMask::groups`, `PairMask::len`, `PairMask::is_empty` and
+  `PairMask::keeps_everything`. Each was a one-line getter (or, for
+  `PairMask::all`, a convenience constructor) over state the caller already
+  holds, and no caller in this repository — library, CLI, tests, benches or
+  docs — ever called one. Their removal takes nothing with it: the masked
+  assembly path still reads the stored ports and GMRES parameters, and
+  `PairMask::keeps`, `kept_pairs` and `total_pairs` remain.
+
 ## [0.1.1] - 2026-09-27
 
 ### Added
@@ -903,7 +1080,8 @@ First release to crates.io.
 - `fasterhenry-cli` now takes the library from `[workspace.dependencies]` with
   both a `path` and a `version`, so the CLI crate is publishable.
 
-[Unreleased]: https://github.com/2AMLogic/fasterhenry/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/2AMLogic/fasterhenry/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/2AMLogic/fasterhenry/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/2AMLogic/fasterhenry/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/2AMLogic/fasterhenry/releases/tag/v0.1.1
 [0.1.0]: https://github.com/2AMLogic/fasterhenry/releases/tag/v0.1.0

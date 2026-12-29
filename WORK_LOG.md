@@ -6,12 +6,151 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Archives
 
+- [2026-10](work_log/WORK_LOG_2026-10.md)
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 
 ## Entries
 
+### 2026-12-27
+
+- **PR #550**: Bump Repo Skills 0.29.29 -> 0.31.2
+
+### 2026-12-26
+
+- **PR #546**: chore(loom): resync installed Loom to v0.20.187
+- **PR #544**: fix: .equiv joins defined nodes without moving them
+- **PR #545**: docs: publish the paired one-thread and all-thread solve profile (#527)
+- **PR #543**: perf(pfft): build the spread table in the offsets array itself
+- **PR #535**: Profile where the pFFT + GMRES solve spends its time (one thread)
+- **PR #540**: chore(loom): resync installed Loom to v0.20.186
+- **Issue #541** (closed): .equiv on distinct-coordinate nodes relocates segment 3D endpoints onto the canonical node, skewing conductor geometry
+- **Issue #527** (closed): Measure where the pFFT + GMRES solve spends its time at 10 000 to 30 000 filaments
+- **Issue #542** (closed): Remove two temporary arrays when building the pFFT spread table
+
+### 2026-12-25
+
+- **PR #539**: chore(loom): resync installed Loom to v0.20.184
+- **PR #537**: feat: broadband SPICE subcircuit from the modal reduction, valid over a stated band (#525)
+- **PR #536**: refactor(wasm): collapse the payload's TimingMs to total_ms
+- **Issue #525** (closed): Export a broadband SPICE subcircuit from the modal reduction, valid over a stated band
+- **Issue #530** (closed): Collapse the WASM payload's TimingMs to total_ms: four of its five fields are never read
+- **PR #532**: chore(site): remove orphaned assets/favicon.svg left behind by the icon swap
+- **PR #531**: feat: support named ground planes in JSON problems
+- **Issue #529** (closed): Remove orphaned site/assets/favicon.svg left behind by the icon swap
+- **Issue #526** (closed): Let a JSON problem declare ground planes, so planes and conductivity models can be combined
+
+### 2026-12-24
+
+- **PR #523**: chore: release 0.2.1
+- **PR #522**: chore(loom): resync installed Loom to v0.20.176
+
+### 2026-12-22
+
+- **PR #520**: chore(loom): resync installed Loom to v0.20.165
+- **PR #512**: Bump Repo Skills 0.29.20 -> 0.29.29
+- **PR #519**: chore(loom): resync installed Loom to v0.20.164
+
+### 2026-12-21
+
+- **PR #517**: refactor: share assembled solver dispatch between CLI and workbench
+- **PR #515**: refactor: move inp.rs inline test module into inp/tests.rs
+- **Issue #516** (closed): Share the assembled solver dispatch between the CLI and workbench
+- **Issue #208** (closed): Split inp.rs: move 5k-line inline test module into a child file
+- **PR #513**: refactor: extract ground-plane grammar from inp.rs into child module
+- **Issue #171** (closed): Refactor: split the 8.5k-line fasterhenry-cli/src/inp.rs into an inp/ module directory
+- **PR #510**: perf: reduce the dense internal-loop pencil once for multi-frequency sweeps
+- **Issue #509** (closed): Accelerate multi-frequency dense PEEC sweeps via real generalized modal reduction of (R_ee, L_ee)
+
+### 2026-12-16
+
+- **PR #506**: refactor: share one currents JSON formatter between CLI and workbench
+- **Issue #505** (closed): Share the currents JSON formatter between the CLI and workbench
+- **PR #504**: Bump Repo Skills 0.27.8 -> 0.29.20
+- **PR #503**: chore(loom): resync installed Loom to v0.20.144
+- **PR #499**: chore(loom): resync installed Loom to v0.20.136
+
+### 2026-12-15
+
+- **PR #501**: feat(cli): add --excitation for multi-port current phasors with --currents
+- **Issue #500** (closed): cli: Support custom multi-port current excitation phasors for --currents
+
+### 2026-12-13
+
+- **PR #497**: chore(loom): resync installed Loom to v0.20.125
+
+### 2026-12-09
+
+- **PR #495**: refactor(site): draw the hero figure from the Gallery spiral entry
+- **Issue #303** (closed): fasterhenry.org redesign: tables that fit, readable pages, a real landing page
+- **Issue #317** (closed): Remove site/gen_hero.py: duplicates tools/gallery_figures.py for the spiral deck
+- **PR #493**: feat(site,wasm): add 3-D WASM PEEC workbench, #311 landing page, and v0.2.0 metadata
+- **Issue #311** (closed): site: landing page that says what it does, with proof figures, an example and a Get started page
+
+### 2026-12-08
+
+- **PR #491**: chore(loom): resync installed Loom to v0.20.112
+- **PR #490**: chore(loom): resync installed Loom to v0.20.108
+
+### 2026-12-07
+
+- **PR #489**: ci: optimize test profile and split ubuntu validation into parallel job
+- **PR #488**: chore(loom): resync installed Loom to v0.20.103
+- **PR #486**: chore(loom): resync installed Loom to v0.20.101
+- **Issue #295** (closed): Conductivity models: temperature coefficient and nanoscale size effects (Fuchs–Sondheimer, Mayadas–Shatzkes)
+
+### 2026-12-06
+
+- **PR #484**: docs: record the shipped conductivity model and #295's reopen in the roadmap
+- **Issue #482** (closed): Update the roadmap to reflect the conductivity model shipped in #481
+- **PR #481**: feat: add an opt-in temperature and size-effect conductivity model
+- **PR #480**: fix: link validation Reproduce note to the benchmark accuracy section
+- **Issue #478** (closed): Link the validation page to the FastHenry measurement instead of duplicating runner instructions
+- **Issue #166** (closed): Champion merges blocked: branch-protection read returns 403 (Resource not accessible by integration)
+- **Issue #243** (closed): fasterhenry.org: public demo site (landing, gallery, benchmarks, validation, FastHenry compat) on Cloudflare Pages
+
+### 2026-12-05
+
+- **PR #475**: docs: refresh ROADMAP status, shipped items and held-work waits
+- **Issue #473** (closed): Refresh docs/ROADMAP.md: its four "Now" items have all merged and its status line is three weeks old
+- **PR #471**: chore(loom): resync installed Loom to v0.20.92
+- **PR #470**: Bump Repo Skills 0.27.4 -> 0.27.8
+
+### 2026-12-04
+
+- **PR #468**: chore(loom): resync installed Loom to v0.20.87
+- **PR #464**: Bump Repo Skills 0.27.3 -> 0.27.4
+
+### 2026-12-03
+
+- **Issue #442** (closed): Use one scale-safe centreline length for segments and filaments
+- **PR #445**: fix: use the scaled norm for segment length
+- **Issue #455** (closed): Build (ee, ep, pp) congruence blocks directly in solve.rs and drop intermediate r_mesh/l_mesh copies
+- **PR #457**: perf: build congruence blocks in place without full mesh matrices
+- **Issue #435** (closed): Remove redundant SegmentGrid and Discretization::resolve allocation in solve.rs
+- **PR #441**: refactor: drop SegmentGrid and the per-call grid vector in discretization
+- **Issue #449** (closed): Share one column-wise GMRES helper and generic apply_dc in iterative.rs
+- **PR #451**: refactor: dedupe the column-wise GMRES solve in iterative.rs and generalize apply_dc
+- **Issue #448** (closed): Keep pFFT Projection entries in 3-D grid coordinates and remove Grid::point / near::points
+- **PR #452**: refactor(pfft): keep projection entries in 3-D grid coordinates
+
 ### 2026-12-02
 
+- **Issue #446** (closed): Reuse the resolved coupling table for dense assembly warnings and the filament mask
+- **PR #447**: perf: reuse the resolved coupling table in dense assembly
+- **Issue #438** (closed): Filter orthogonal pairs in near_pairs and remove redundant partner/box passes in pfft/near.rs
+- **PR #444**: refactor(pfft): filter orthogonal near pairs and reuse partner boxes
+- **Issue #436** (closed): Deduplicate symmetric partial-inductance matrix builders and drop intermediate Vec<Vec<_>> in batch.rs
+- **PR #443**: refactor(inductance): share in-place symmetric matrix builder
+- **Issue #437** (closed): Reuse mesh connectivity when assigning current-output conductor IDs
+- **PR #440**: perf: reuse mesh components for current-output conductor IDs
+- **Issue #430** (closed): Remove redundant .equiv compaction and O(N) live_position scan in inp.rs
+- **PR #433**: refactor(inp): drop the .equiv compaction table and live_position scan
+- **Issue #431** (closed): Skip group resolution for all-pairs coupling validation and warnings
+- **PR #434**: perf: skip group resolution for all-pairs coupling checks
+- **Issue #426** (closed): Remove the empty support benchmark target from Cargo discovery
+- **PR #427**: chore: disable bench auto-discovery in the fasterhenry package
+- **Issue #424** (closed): Share scaling model-memory and meander-count helpers between benches/scaling.rs and tests/perf_smoke.rs
+- **PR #425**: refactor: share meander counts and memory model via support.rs
 - **PR #417**: chore(site): remove dead source-header/doc_page pipeline and leftover shims
 - **Issue #416** (closed): Remove dead <!-- source: --> / doc_page() pipeline and leftover shims in site/
 - **PR #413**: Bump Repo Skills 0.26.1 -> 0.27.3
@@ -186,123 +325,4 @@ Chronological record of completed work in this repository, maintained by the Gui
 ### 2026-10-31
 
 - **PR #227**: chore(loom): resync installed Loom to v0.19.1236
-
-### 2026-10-26
-
-- **PR #225**: chore(loom): resync installed Loom to v0.19.1227
-
-### 2026-10-25
-
-- **PR #223**: chore(loom): resync installed Loom to v0.19.1225
-
-### 2026-10-23
-
-- **PR #217**: chore(loom): resync installed Loom to v0.19.1209
-
-### 2026-10-22
-
-- **PR #215**: chore(loom): resync installed Loom to v0.19.1205
-
-### 2026-10-21
-
-- **PR #211**: Bump Repo Skills 0.24.3 -> 0.24.7
-- **PR #209**: chore(loom): resync installed Loom to v0.19.1201
-- **PR #161**: feat: accept fractional .freq ndec, plus compat sweep edge cases
-- **Issue #154** (closed): Deck reader: accept fractional .freq ndec (documented), plus compat sweep edge cases
-
-### 2026-10-20
-
-- **PR #189**: feat(tools): add isolated FastHenry oracle workflow and runner
-- **PR #204**: chore(loom): resync installed Loom to v0.19.1194
-- **PR #202**: chore(loom): resync installed Loom to v0.19.1193
-
-### 2026-10-17
-
-- **PR #200**: chore(loom): resync installed Loom to v0.19.1182
-
-### 2026-10-16
-
-- **PR #194**: Bump Repo Skills 0.24.1 -> 0.24.3
-- **PR #178**: fix(cli): reject output destinations that alias the input or each other
-- **PR #164**: Deck reader: case-insensitive node names and .equiv pseudonyms
-- **Issue #175** (closed): CLI: reject output destinations that alias the input or each other
-- **Issue #156** (closed): Deck reader: case-insensitive node names and .equiv pseudonyms (documented)
-
-### 2026-10-15
-
-- **PR #179**: fix(cli): normalize SPICE subckt names derived from file names
-- **PR #162**: feat: support segwid1/segwid2 meshed planes (#155)
-- **Issue #176** (closed): SPICE export: normalize filename-derived subcircuit names into one safe token
-- **Issue #155** (closed): Deck reader: support segwid1/segwid2 meshed planes (documented)
-- **PR #188**: docs: record documented vs hypothesised plane node placement in compat table
-- **PR #184**: Bump Repo Skills 0.19.5 -> 0.24.1
-- **PR #177**: fix(cli): propagate final buffered MAT output failures
-- **Issue #174** (closed): CLI: propagate final buffered MAT output failures
-- **Issue #158** (closed): Investigate: FastHenry nonuniform-plane node placement vs our cell-centre model
-
-### 2026-10-14
-
-- **PR #169**: docs: align benchmark speed summary with table (1k serpentine within noise)
-- **PR #153**: Compat: FastHenry .units spellings, missing .units, and repeated .units
-- **PR #152**: Compat: clamp a contact cell at or above the rectangle width to 0.99x width
-- **PR #151**: Compat: file=NONE plane with no initial grid is a single root cell
-- **Issue #167** (closed): benchmarks.md summary contradicts its own 1,000-filament row
-- **Issue #145** (closed): Compat: clamp a contact cell at or above the rectangle width to 0.99x width
-- **Issue #144** (closed): Compat: FastHenry .units spellings, missing .units, and repeated .units
-- **Issue #143** (closed): Compat: a ground plane with file=NONE and no initial grid is a single root cell
-- **Issue #48** (closed): README: embed the fleet burndown chart (one line)
-
-### 2026-10-13
-
-- **PR #170**: Forbid unsafe code in fasterhenry-cli; CI guard for crate roots
-- **PR #159**: docs: repo hygiene pass 2026-10-05
-- **Issue #168** (closed): Add #![forbid(unsafe_code)] to the fasterhenry-cli crate
-
-### 2026-10-12
-
-- **Issue #181** (closed): Guard decision review: keep main-checkout worktree confinement flagged
-- **Issue #180** (closed): Guard decision review: keep unresolved-variable worktree confinement flagged
-
-### 2026-10-11
-
-- **Issue #173** (closed): Guard review: keep gh-api-rawfield-body-literal-at protection
-
-### 2026-10-06
-
-- **Issue #157** (closed): Compat: approximate a diagonal contact trace by refining its bounding box
-
-### 2026-10-05
-
-- **Issue #146** (closed): Deck reader: support relx/rely/relz on ground planes (documented offset)
-- **Issue #142** (closed): Compat: default an unspecified conductivity to copper (5.8e7 S/m), with a warning
-- **Issue #141** (closed): Deck reader: accept whitespace around '=' on N, E and .default lines
-- **Issue #136** (closed): Align parse warning ordering with reporting API documentation
-- **Issue #134** (closed): Deck reader: a contact rect ending on the plane edge up to float rounding fails assembly with a zero-length segment on line 0
-- **Issue #105** (closed): Deck reader: a hole whose xy lies entirely outside the plane's footprint is a silent no-op
-- **Issue #35** (closed): Enable required status checks on main (a stale-green merge landed a failing change that needed a hotfix)
-
-### 2026-09-30
-
-- **Issue #131** (closed): Hygiene: the test suite leaves an untracked Zc.mat at the repo root
-
-### 2026-10-06
-
-- **PR #163**: Compat: approximate diagonal contact trace by padded bounding box (#157)
-
-### 2026-10-05
-
-- **PR #149**: Deck reader: support relx/rely/relz on ground planes (documented offset)
-- **PR #147**: tools: FastHenry head-to-head script + example-corpus results (#74)
-- **PR #148**: Compat: default an unspecified conductivity to copper (5.8e7 S/m), with a warning
-- **PR #150**: Deck reader: accept whitespace around '=' on N, E and .default lines
-- **PR #140**: docs: note that merges into main are CI-gated (#35)
-- **PR #139**: fix: restore main build — tag contact touch warnings with clause order
-- **PR #138**: Return parse warnings in source-clause order
-- **PR #137**: fix: contacts touching the plane edge no longer fail assembly (#134)
-- **PR #135**: feat(inp): warn when a hole or contact rect lies wholly off its plane
-
-### 2026-09-30
-
-- **PR #89**: chore: update Repo Skills 0.11.17 → 0.14.1
-- **PR #133**: chore: ignore the CLI's default Zc.mat output
 

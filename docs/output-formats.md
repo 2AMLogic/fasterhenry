@@ -64,15 +64,87 @@ exports `v1_2`, while a simple stem such as `spiral.inp` exports
 
 **Limitations**: linear-small-signal at the chosen frequency only (the
 stamp is exact for AC analysis at `--spice-freq` by construction); a
-frequency-dependent rerun is a re-export.
+frequency-dependent rerun is a re-export. For a band, or a transient run,
+use `--spice-broadband` below.
 
-## `--currents out.csv` — filament currents
+## `--spice-broadband out.cir --spice-band FMIN FMAX [--spice-tol REL]`
+
+A SPICE subcircuit with the same `p<i>`/`n<i>` nodes that is valid from
+`FMIN` to `FMAX` hertz (`0 ≤ FMIN ≤ FMAX`, `FMAX > 0`), for AC sweeps and
+transient runs. It is the dense path's modal reduction written as a circuit;
+nothing is fitted. It does not depend on the sweep's frequencies, and
+`--spice` is unaffected by it.
+
+**Circuit.** Port `i` is its inductor `L<i>`, current-controlled sources for
+the port resistances (`H_i_j`) and for the mode resistances (`Hm_i_k`), and
+the meter `vsense<i>`. Each kept mode `k` is a loop of `Rm<k>` (1 Ω), `Lm<k>`
+(its time constant, in henries), sources `Hp_k_j` and the meter `vmode<k>`.
+`K_i_j` elements couple the ports and `Km_k_j` a mode to a port. A mode
+whose time constant is zero, or at rounding level, has no `Lm` or `Km`.
+
+**Modes left out** are folded into the port terms at their low-frequency
+current, so DC resistance and low-frequency inductance stay exact and the
+`R` and `L` of the circuit stay positive semidefinite (the argument is in the
+`fasterhenry::solve::broadband` module documentation).
+
+**Error.** `--spice-tol` (default `1e-3`; `0` keeps every mode) bounds
+`max |ΔZ_ij| / √(|Z_ii| |Z_jj|)` over the band: the relative error of the
+complex impedance for one port. It is measured on 50 log-spaced points per
+decade and against the direct LU solve on 8 other points per decade. The
+number of modes kept, the band and the largest error are printed on stderr
+and in the netlist header. A tolerance below `1e-9` is met if the error is
+below `1e-9`. A band from 0 Hz is sampled down to `FMAX·1e-12`, plus 0.
+
+**Limits.**
+
+* Nothing is claimed outside the band, nor between samples beyond the
+  smoothness of the error.
+* The bound is on `|Z|`: where `ωL ≫ R`, the relative error of `R` alone is
+  larger. Ask for a tighter tolerance if the loss matters.
+* A transient run is only as good as the band covers the stimulus.
+* Dense path only. With the matrix-free path, or when the reduction is
+  rejected (memory budget or numerical checks), the run stops with an error
+  before writing anything; there is no single-frequency fallback.
+* Elements grow as modes × ports, and the system is assembled a second time
+  to build the circuit.
+* Linear circuit, no capacitance; ngspice syntax is what is tested.
+
+## `--currents out.csv [--excitation PHASORS]` — filament currents
 
 Exposes the loop/filament currents the solve already determines (no new
-physics) for **1 A into port 1, every other port open**, at every frequency of
-the sweep. Library equivalents: `MeshSystem::currents` and
-`IterativeSystem::currents` (`fasterhenry::currents`), which take any
-port-current vector.
+physics) for a port-current excitation, at every frequency of the sweep.
+By default that is **1 A into port 1, every other port open**;
+`--excitation` names any other, real or complex, multi-port excitation.
+Library equivalents: `MeshSystem::currents` and `IterativeSystem::currents`
+(`fasterhenry::currents`), which take any port-current vector, and
+`fasterhenry_cli::run_with_currents_excitation`, the entry point behind the
+flag; `fasterhenry_cli::currents_frequency_summary` and
+`fasterhenry_cli::currents_block` build the JSON block around such solves,
+and the Workbench's export calls the same two functions.
+
+**`--excitation <PHASORS>`** is one peak phasor per port, in **port order**
+(the order of the rows of the impedance matrix: the `.external` lines in
+deck order, or the `ports` of a JSON document), in amperes, comma-separated.
+An entry is a real literal (`1`, `-1`, `2.5e-3`), rectangular `re+imj` /
+`re-imj` (`0+1j`, `1-2j`) or pure imaginary `imj` (`1j`); whitespace around
+an entry is ignored. A negative first entry may be written as is
+(`--excitation -1,1`). So, on a two-port deck:
+
+| `--excitation` | meaning |
+|---|---|
+| (omitted) | `1,0`: 1 A into port 1, port 2 open |
+| `1,-1` | differential: 1 A into port 1, out of port 2 |
+| `1,1` | common mode |
+| `0,1` | port 2 alone |
+| `1,0+1j` | quadrature |
+
+The entries must number exactly as the problem has ports — a mismatch is
+refused with both counts, a problem without ports with its own message —
+and every component must be finite; `nan`, `inf` and anything else are
+refused by position. A rejected excitation leaves an existing currents CSV
+untouched. `--excitation` needs `--currents`: it is only the
+excitation the filament currents are solved for, and the impedance sweep
+(`impedance_ohm`, `Zc.mat`, the SPICE stamp) does not depend on it.
 
 **CSV**, streamed (one frequency's rows are in memory at a time), header then
 one row per filament per frequency:
@@ -80,7 +152,7 @@ one row per filament per frequency:
 | column | unit | meaning |
 |---|---|---|
 | `frequency_hz` | Hz | sweep frequency |
-| `filament`, `segment`, `conductor` | – | indices; a conductor is a connected component of the segment graph |
+| `filament`, `segment`, `conductor` | – | indices; a conductor is a connected component of the segment graph, segments joined by a tie included |
 | `x_m`, `y_m`, `z_m` | m | filament centroid |
 | `current_re_a`, `current_im_a`, `current_abs_a` | A | complex phasor current, positive from the segment's `a` node to `b` |
 | `j_abs_a_per_m2` | A/m² | `\|I\|/(w·h)` of the filament |
@@ -88,18 +160,112 @@ one row per filament per frequency:
 
 **Convention.** Currents are *peak* phasor amplitudes for the stated excitation;
 power is time-average power for peak phasors, `½\|I\|²R` (with RMS phasors it
-would be `\|I\|²R`).
+would be `\|I\|²R`). The currents are linear in the excitation: a run with
+`1,-1` gives, filament by filament, the port-1-only currents minus the
+port-2-only ones.
 
 **JSON.** With the flag, the result gains a top-level `currents` object:
-`by_frequency[k]` holds `frequency_hz`, `power_balance`
+
+```
+"currents": {
+  "excitation": [[1.0, 0.0], [-1.0, 0.0]],
+  "power_convention": "time-average, peak phasors: P = 0.5*|I|^2*R",
+  "by_frequency": [
+    {
+      "frequency_hz": 1e6,
+      "power_balance": { "dissipated_w": …, "input_w": …, "relative_residual": … },
+      "conductors": [ … ],
+      "segments": [ … ]
+    }
+  ]
+}
+```
+
+`excitation` is the phasor applied, as one `[re, im]` pair (amperes, peak)
+per port in port order — the default run prints `[[1.0, 0.0], [0.0, 0.0]]`
+on a two-port deck. The Workbench's CLI JSON download uses the same numeric
+pairs. (The field previously held a string.) `by_frequency[k]` holds
+`frequency_hz`, `power_balance`
 (`dissipated_w = Σ½\|I\|²R`, `input_w = ½Re(I_pᴴV_p)`, `relative_residual`),
 `segments` (summed current and power per segment) and `conductors` (peak `\|J\|`
-and its filament and location). The block is additive: without the flag the
+and its filament and location). Keys are written in alphabetical order, as in
+the `conductivity` block. The block is additive: without the flag the
 JSON, `Zc.mat` and SPICE outputs are unchanged and `schema_version` stays 1.
 
 **Power balance tolerance.** Dense path: `relative_residual ≲ 1e-9` on the
 validation fixtures. Iterative path: bounded by a small multiple of the GMRES
-relative-residual tolerance (default `1e-10`), not by machine epsilon.
+relative-residual tolerance (default `1e-10`), not by machine epsilon. On
+either path `½Re(I_pᴴ Z I_p)`, from the sweep's own `impedance_ohm`, equals
+`power_balance.dissipated_w` to within that tolerance.
+
+## `conductivity` — effective conductivity of a modeled run
+
+Additive, like `currents`: present only when the problem document declares
+a `conductivity` model ([`input-format.md`](input-format.md)), and absent
+from every other run — a deck, or a document without one, prints exactly the
+result it did before, `schema_version` staying 1. It echoes, per assigned
+segment, what the solve did to that segment's σ: the model and its
+assumptions, the temperatures, the reference σ, the coefficient, the
+material, the dimensions, the scattering inputs and the effective σ the
+segment was solved with. It comes from the same function the solve applied,
+so the echo is what was solved: a control problem with the echoed
+`effective_sigma_s_per_m` as a plain `sigma` reproduces the sweep bit for bit.
+Keys are written in alphabetical order, as in the `currents` block.
+
+For the 68 nm × 45 nm Cu line of `input-format.md`, solved at 85 °C:
+
+```
+"conductivity": {
+  "reference_temperature_k": 293.15,
+  "segments": [
+    {
+      "alpha_per_k": 0.003947,
+      "assumptions": "Chawla et al. (2011) Eq. (6): Dingle's rectangular-wire surface term (Eq. (5), for width and height above the mean free path) plus the Mayadas-Shatzkes grain term with its D/w correction; the grain reflection R and grain size D are that paper's small-grain wire sample, not copper in general",
+      "bulk_resistivity_ohm_m": 2.1664741379310346e-8,
+      "effective_resistivity_ohm_m": 4.1092041909717414e-8,
+      "effective_sigma_s_per_m": 24335612.28709642,
+      "grain_reflection": 0.3,
+      "grain_size_m": 1.15e-7,
+      "height_m": 4.5e-8,
+      "material": "cu",
+      "mean_free_path_m": 3.9e-8,
+      "model": "chawla_eq6_wire",
+      "reference_sigma_s_per_m": 58000000.0,
+      "segment": 0,
+      "size_excess_ohm_m": 1.9427300530407067e-8,
+      "size_resistivity_ratio": 2.1267834307636098,
+      "specularity": 0.0,
+      "temperature_ratio": 1.256555,
+      "width_m": 6.8e-8
+    }
+  ],
+  "size_effects": true,
+  "temperature_k": 358.15,
+  "temperature_model": "rho(T) = (1/sigma) * [1 + alpha_per_k * (temperature_k - reference_temperature_k)]; with size_effects, the reference-temperature excess rho_size(Tref) - rho_bulk(Tref) is added once, unchanged: a fixed-excess approximation that holds near room temperature"
+}
+```
+
+| field | unit | meaning |
+|---|---|---|
+| `temperature_k`, `reference_temperature_k` | K | the temperature of the run, and the temperature the declared σ is stated at |
+| `size_effects` | – | whether a size effect was added |
+| `temperature_model` | – | the temperature rule, stated once for every segment |
+| `segments[k]` | – | one entry per assigned segment, in segment order; a segment assigned `null` keeps its σ and is not listed |
+| `.segment` | – | index of the segment in `geometry.segments` |
+| `.material` | – | the assigned metal: `cu`, `ru` or `co` |
+| `.model` | – | the expression applied: `chawla_eq6_wire`, `diffuse_film`, or `bulk` for no size effect |
+| `.assumptions` | – | what that expression assumes about the segment |
+| `.reference_sigma_s_per_m` | S/m | the segment's declared σ: the bulk reference conductivity |
+| `.alpha_per_k` | 1/K | the volume-resistivity coefficient, when one was supplied |
+| `.width_m`, `.height_m` | m | the segment's conducting cross-section |
+| `.mean_free_path_m`, `.specularity` | m, – | scattering inputs that were applied; absent under `bulk` |
+| `.grain_reflection`, `.grain_size_m` | –, m | the grain-boundary inputs of `chawla_eq6_wire`; absent for every other model |
+| `.temperature_ratio` | – | `ρbulk(T) / ρbulk(Tref) = 1 + α (T − Tref)` |
+| `.size_resistivity_ratio` | – | `ρsize(Tref) / ρbulk(Tref)`; exactly 1 under `bulk` |
+| `.bulk_resistivity_ohm_m` | Ω·m | `ρbulk(T)`, the reference resistivity scaled to the run temperature |
+| `.size_excess_ohm_m` | Ω·m | `ρsize(Tref) − ρbulk(Tref)`, added to it once; 0 under `bulk` |
+| `.effective_resistivity_ohm_m` | Ω·m | their sum: the resistivity the segment was solved with |
+| `.effective_sigma_s_per_m` | S/m | its reciprocal: the σ the segment was solved with |
 
 ## Validation of both formats
 
@@ -111,3 +277,8 @@ in turn, for a one-port deck (`spiral.inp`) and a two-port deck (`twobar.inp`,
 which emits the `K` mutual and the off-diagonal `H` sources), and every `V(p_i)`
 is compared with the JSON `Z_ij(1 GHz)` in both parts to a relative tolerance
 of 1e-6.
+`tools/spice_broadband_check.py` checks the broadband export the same way:
+an AC sweep at every frequency of the JSON sweep for each driven port, with
+all modes and with modes left out; a current-ramp transient against the
+closed form of the modal circuit; and the `--spice` stamp as a negative
+control that must fail the band check.

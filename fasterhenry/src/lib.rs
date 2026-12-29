@@ -10,7 +10,9 @@
 //!
 //! # Pipeline
 //!
-//! A [`Geometry`] of nodes and segments is cut into [`Filament`]s
+//! A [`Geometry`] of nodes and segments — plus the
+//! [ties](geometry::Geometry::add_tie) that make distinct nodes one
+//! electrical node — is cut into [`Filament`]s
 //! ([`discretize`], or [`discretize_graded`] for a skin-depth-aware grid
 //! graded toward the conductor surfaces); their resistances and partial
 //! inductances
@@ -30,6 +32,12 @@
 //! that operator instead of by dense LU. The dense [`MeshSystem`] remains
 //! the default up to [`DENSE_PATH_MAX_FILAMENTS`] filaments, which is what
 //! [`SolverChoice::Auto`] — the front end's default — switches on.
+//!
+//! A dense sweep of many frequencies does not pay that LU once per
+//! frequency: from [`MODAL_CROSSOVER_FREQUENCIES`] on,
+//! [`MeshSystem::sweep`] reduces the real, frequency-independent pair
+//! `(R_ee, L_ee)` once ([`MeshSystem::reduce`], a [`ModalReduction`]) and
+//! evaluates each frequency from it, to the direct path's rounding.
 //!
 //! # Examples
 //!
@@ -87,6 +95,7 @@ pub mod pfft;
 pub mod plane;
 pub mod result;
 pub mod solve;
+mod stage;
 
 pub use coupling::{Coupling, CouplingError, TruncationWarning};
 pub use currents::{
@@ -109,9 +118,11 @@ pub use iterative::{IterativeParams, IterativeSolution, IterativeSystem};
 pub use mesh::{MeshError, MeshMatrix, Port};
 pub use pfft::{GridSpacing, PfftError, PfftOperator, PfftParams, PfftStats};
 pub use result::{Counts, Provenance, SweepResult, Timing};
+pub use solve::broadband::{BroadbandCircuit, BroadbandError, ModeCircuit};
 pub use solve::{
     filament_resistance, skin_depth, solve, AxisGrading, Discretization, Grading, MeshSystem,
-    SkinDepthGrading, SolveError, Solver, SolverChoice, Subdivision, DENSE_PATH_MAX_FILAMENTS,
+    ModalReduction, SkinDepthGrading, SolveError, Solver, SolverChoice, Subdivision,
+    DENSE_PATH_MAX_FILAMENTS, MODAL_CROSSOVER_FREQUENCIES,
 };
 
 /// Crate version, for CLI `--version` and JSON output provenance.

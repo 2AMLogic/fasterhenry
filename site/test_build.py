@@ -1,5 +1,6 @@
 """Tests for the markdown renderer in build.py. Run: python3 -m unittest discover -s site"""
-import re, subprocess, sys, unittest
+import json, re, subprocess, sys, unittest
+from html import escape
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -99,9 +100,11 @@ class Build(unittest.TestCase):
 
     def test_footer_and_header_links(self):
         html = (build.DIST / "about" / "index.html").read_text()
-        for s in ("docs.rs/fasterhenry", "crates.io/crates/fasterhenry", build.crate_version(), "MIT license"):
-            self.assertIn(s, html.split("<footer>")[1])
-        self.assertIn('class="ghlink"', html)
+        for s in ("docs.rs/fasterhenry", "crates.io/crates/fasterhenry", build.crate_version(), "MIT license", "2AM Logic", "2amlogic.com"):
+            self.assertIn(s, html.split("<footer")[1])
+        self.assertIn('class="gh-link"', html)
+        for brand in ("2am.webp", "owl-hero.webp", "owl-hero-blink.webp"):
+            self.assertTrue((build.DIST / "assets/brand" / brand).is_file(), brand)
 
 
 def headings(n):
@@ -128,19 +131,21 @@ class Toc(unittest.TestCase):
         body, _ = build.add_toc('<h1>T</h1><h2 id="a">A</h2>' + '<h3 id="b">B <code>x</code></h3>' + "<h2>C</h2>" * 6)
         self.assertIn('<li class="l3"><a href="#b">B x</a></li>', body)
 
-    def test_next_chain_from_home_visits_every_page_once(self):
+    def test_next_chain_suppresses_workbench_and_chains_doc_pages(self):
         built = {"", "404"} | {slug for _, slug in build.NAV}
-        seen, cur = [""], ""
+        self.assertIn('href="/workbench/"', build.next_html("", built))
+        self.assertEqual(build.next_html("workbench", built), "")
+        seen, cur = ["gallery"], "gallery"
         while True:
             m = re.search(r'href="([^"]+)" rel="next"', build.next_html(cur, built))
             if not m:
                 break
             cur = m.group(1).strip("/")
             seen.append(cur)
-        self.assertEqual(seen, [""] + [slug for _, slug in build.NAV])
+        self.assertEqual(seen, ["gallery", "validation", "get-started"])
 
     def test_next_skips_unbuilt_pages(self):
-        self.assertIn('href="/about/"', build.next_html("", {"", "about"}))
+        self.assertIn('href="/gallery/"', build.next_html("", {"", "gallery"}))
 
 
 class BuiltPages(unittest.TestCase):
@@ -154,8 +159,32 @@ class BuiltPages(unittest.TestCase):
     def test_long_pages_have_a_toc_and_short_ones_do_not(self):
         for slug in ("validation", "fasthenry-users"):
             self.assertEqual(self.page(slug).count('aria-label="On this page"'), 1, slug)
-        for slug in ("about", "gallery"):
+        for slug in ("about", "gallery", "workbench"):
             self.assertNotIn('aria-label="On this page"', self.page(slug), slug)
+
+    def test_landing_proof_strip_and_missing_figure_fails_the_build(self):
+        import render
+        v_doc = (build.ROOT / "docs/validation.md").read_text()
+        b_doc = (build.ROOT / "docs/benchmarks.md").read_text()
+        strip = render.proof_strip(v_doc, b_doc)
+        self.assertIn("7.3e-4", strip)
+        self.assertIn("99 224 filaments", strip)
+        self.assertIn("0.47 %", strip)
+        with self.assertRaises(KeyError):
+            render.proof_strip(v_doc.replace("| L vs PyPEEC |", "| L vs Missing |"), b_doc)
+        with self.assertRaises(KeyError):
+            render.proof_strip(v_doc, b_doc.replace("| spiral |", "| absent |"))
+        with self.assertRaises(KeyError):
+            render.proof_strip(v_doc, b_doc.replace("| filaments |", "| unknown |"))
+
+    def test_workbench_cache_busting_and_third_party_licenses_shipped(self):
+        wb = self.page("workbench")
+        self.assertRegex(wb, r'/site\.css\?v=[0-9a-f]{12}')
+        self.assertRegex(wb, r'/assets/workbench\.js\?v=[0-9a-f]{12}')
+        self.assertRegex(wb, r'/assets/workbench-worker\.js\?v=[0-9a-f]{12}')
+        self.assertRegex(wb, r'/assets/wasm/fasterhenry_wasm\.wasm\?v=[0-9a-f]{12}')
+        self.assertTrue((build.DIST / "THIRD_PARTY_LICENSES.md").is_file())
+        self.assertTrue((build.DIST / "assets/wasm/THIRD_PARTY_LICENSES.md").is_file())
 
     def test_source_line_replaces_provenance_in_the_lede(self):
         for slug, src in (("validation", "docs/validation.md"), ("fasthenry-users", "docs/fasthenry-compat.md"),
@@ -170,6 +199,22 @@ class BuiltPages(unittest.TestCase):
         for _, slug in build.NAV:
             self.assertIn(f'href="/{slug}/"', html)
         self.assertNotIn('rel="next"', html)
+
+    def test_hero_assets_and_caption_come_from_the_gallery_entry(self):
+        import gen_hero
+        entries = json.loads((build.SITE / "assets/gallery/gallery.json").read_text())["entries"]
+        spiral, = [e for e in entries if e["id"] == "spiral"]
+        served = json.loads((build.DIST / "assets/hero-spiral.json").read_text())
+        for k, v in (("deck", spiral["deck"]), ("command", spiral["command"]),
+                     ("fasterhenry_version", spiral["fasterhenry_version"]),
+                     ("filaments", spiral["counts"]["filaments"]), ("series", spiral["series"])):
+            self.assertEqual(served[k], v, k)
+        self.assertEqual(sorted(served), ["command", "deck", "fasterhenry_version", "filaments", "series"])
+        self.assertEqual((build.DIST / "assets/hero-spiral.svg").read_text(),
+                         gen_hero.figure(spiral, standalone=True) + "\n")
+        caption = re.search(r"<figcaption>(.*?)</figcaption>", self.page(""), re.S).group(1)
+        self.assertIn(f'({spiral["counts"]["filaments"]} filaments, fasterhenry {spiral["fasterhenry_version"]})', caption)
+        self.assertIn(f'produced by <code>{escape(spiral["command"])}</code>', caption)
 
 
 class Compat(unittest.TestCase):
@@ -309,15 +354,29 @@ class Benchmarks(unittest.TestCase):
         self.assertIn("relative difference", self.html)
         self.assertIn("7.3e-4", self.html)
 
+    def test_solve_profile_tables_contain_only_rows_before_the_repeat_note(self):
+        tables = re.findall(r"^\| stage \|[^\n]*\n(.*?)(?=^Shown: repeat )",
+                            self.doc, flags=re.M | re.S)
+        self.assertEqual(len(tables), 6)
+        for table in tables:
+            for row in table.rstrip().splitlines():
+                self.assertTrue(row.startswith("|") and row.endswith("|"), row)
+
     def test_empty_criterion_block_is_omitted(self):
-        self.assertNotIn("Not yet regenerated", self.html)
-        self.assertNotIn("Criterion bench suite", self.html)
+        synthetic = re.sub(
+            r"<!-- bench-table:begin -->.*?<!-- bench-table:end -->",
+            "<!-- bench-table:begin -->\n_Not yet regenerated by CI._\n<!-- bench-table:end -->",
+            self.doc,
+            flags=re.S,
+        )
+        html, _ = self.render.benchmarks_body(synthetic)
+        self.assertNotIn("Not yet regenerated", html)
+        self.assertNotIn("Criterion bench suite", html)
 
     def test_criterion_section_appears_with_a_table(self):
-        doc = self.doc.replace("_Not yet regenerated", "| n | t |\n|---|---|\n| 48 | 1 ms |\n\n_x")
-        html, _ = self.render.benchmarks_body(doc)
-        self.assertIn("<h2>Criterion bench suite</h2>", html)
-        self.assertIn("1 ms", html)
+        self.assertNotIn("Not yet regenerated", self.html)
+        self.assertIn("<h2>Criterion bench suite</h2>", self.html)
+        self.assertIn("assembly (mean)", self.html)
 
     def test_chart_ticks_are_compact_and_inside_the_canvas(self):
         for t in ("1k", "10k", "100k"):
@@ -371,6 +430,19 @@ class Validation(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.render.validation_body(self.doc.replace("**Margin is thin", "**Margin"), self.bench, build.render_markdown)
 
+    def test_reproduce_links_the_fasthenry_row_to_the_benchmark_doc_not_the_oracle_workflow(self):
+        d = re.search(r"<details><summary>Reproduce</summary>(.*?)</details>", self.html, re.S).group(1)
+        self.assertIn(f'<a href="{self.render.BLOB}/docs/validation.md"><code>docs/validation.md</code></a>', d)
+        self.assertNotIn("fasthenry-oracle.yml", d)
+        self.assertNotIn("fasthenry_compare.py", d)
+        self.assertIn("operator-run", d)
+        m = re.search(rf'href="{re.escape(self.render.BLOB)}/docs/benchmarks\.md#([^"]+)"', d)
+        self.assertIsNotNone(m, d)
+        heading = re.search(r"^## Accuracy.*$", self.bench, re.M).group(0)[3:]
+        self.assertEqual(m.group(1), self.render.mdinline.slug(heading, set()))
+        self.assertIn(("Spiral impedance at 1 MHz", "FastHenry (operator-run)"),
+                      [(r[0], r[1]) for r in self.render.validation_summary(self.doc, self.bench)])
+
 
 class Charts(unittest.TestCase):
     """The shared chart module and the inline figures (issue #307)."""
@@ -379,31 +451,43 @@ class Charts(unittest.TestCase):
     def setUpClass(cls):
         import charts, gen_hero
         cls.charts, cls.gen_hero = charts, gen_hero
-        cls.hero = __import__("json").loads((build.SITE / "assets/hero-spiral.json").read_text())
+        cls.hero = build.hero_data(json.loads((build.SITE / "assets/gallery/gallery.json").read_text())["entries"])
 
-    def test_series_colours_meet_3_to_1_on_the_background_in_both_themes(self):
+    def test_hero_series_is_committed_once_and_the_readme_figure_is_drawn_from_it(self):
+        """No second solver run, no second committed copy: the hero reads the Gallery's
+        spiral entry, and the committed SVG README.md embeds is that entry redrawn."""
+        spiral, = [e for e in json.loads((build.SITE / "assets/gallery/gallery.json").read_text())["entries"] if e["id"] == "spiral"]
+        self.assertEqual(self.hero["series"], spiral["series"])
+        self.assertEqual(self.hero["command"], spiral["command"])
+        self.assertFalse((build.SITE / "assets/hero-spiral.json").exists(), "a committed hero JSON drifts from the Gallery entry")
+        self.assertEqual((build.SITE / "assets/hero-spiral.svg").read_text(),
+                         self.gen_hero.figure(self.hero, standalone=True) + "\n")
+
+    def test_a_missing_or_failed_spiral_entry_fails_the_build(self):
+        for entries in ([{"id": "twobar", "status": "ok"}], [{"id": "spiral", "status": "failed", "error": "parse error"}]):
+            with self.assertRaises(SystemExit):
+                build.hero_data(entries)
+
+    def test_series_colours_meet_3_to_1_on_the_nocturnal_background(self):
         P = self.charts.PALETTE
-        for i in (0, 1):
-            for k in ("s1", "s2"):
-                self.assertGreaterEqual(self.charts.contrast(P[k][i], P["bg"][i]), 3.0, (k, i))
+        for k in ("s1", "s2"):
+            self.assertGreaterEqual(self.charts.contrast(P[k], P["bg"]), 3.0, k)
 
     def test_site_css_tokens_match_the_palette(self):
         css = (build.SITE / "site.css").read_text()
         P = self.charts.PALETTE
-        css = css.replace("--bg:#fff;", "--bg:#ffffff;")   # the palette spells it out
-        light, dark = css.split("@media (prefers-color-scheme:dark){:root{")
-        for key, var in (("fg", "fg"), ("muted", "muted"), ("frame", "frame"), ("grid", "line"),
-                         ("s1", "copper"), ("s2", "link"), ("bg", "bg")):
-            self.assertIn(f"--{var}:{P[key][0]};", light, key)
-            self.assertIn(f"--{var}:{P[key][1]};", dark, key)
+        for key, var in (("fg", "fog-200"), ("muted", "fog-400"), ("grid", "night-700"),
+                         ("s1", "neon-orange"), ("s2", "neon-cyan"), ("bg", "night-950")):
+            self.assertIn(f"--{var}: {P[key]};", css, key)
 
-    def test_inline_has_no_background_or_style_and_standalone_has_both_schemes(self):
+    def test_inline_has_no_background_or_style_and_standalone_has_nocturnal_style(self):
         inline = self.gen_hero.figure(self.hero)
         self.assertNotIn("<rect width=", inline)
         self.assertNotIn("<style", inline)
         self.assertNotIn("#ffffff", inline)
         alone = self.gen_hero.figure(self.hero, standalone=True)
-        self.assertIn("prefers-color-scheme:dark", alone)
+        self.assertIn("<style>", alone)
+        self.assertIn("#ffa028", alone)
         self.assertNotIn("<rect width=", alone)   # transparent: no white box on a dark page
 
     def test_ids_are_unique_across_a_page_and_charts_are_named(self):

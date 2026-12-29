@@ -791,6 +791,536 @@ fn currents_flag_writes_csv_and_json_block_without_changing_other_outputs() {
     }
 }
 
+/// The filament currents of a `--currents` CSV, per frequency: the
+/// `(re, im)` phasors in amperes, in row order.
+fn filament_currents(csv: &str) -> Vec<Vec<(f64, f64)>> {
+    let mut by_frequency: Vec<(&str, Vec<(f64, f64)>)> = Vec::new();
+    for row in csv.lines().skip(1) {
+        let columns: Vec<&str> = row.split(',').collect();
+        let current = (columns[7].parse().unwrap(), columns[8].parse().unwrap());
+        match by_frequency.last_mut() {
+            Some((frequency, rows)) if *frequency == columns[0] => rows.push(current),
+            _ => by_frequency.push((columns[0], vec![current])),
+        }
+    }
+    by_frequency.into_iter().map(|(_, rows)| rows).collect()
+}
+
+/// `½ Re(Iᴴ Z I)` from the result's `impedance_ohm` at frequency `index`:
+/// the power the ports deliver for `excitation`.
+fn delivered_power(json: &serde_json::Value, index: usize, excitation: &[(f64, f64)]) -> f64 {
+    let rows = json["impedance_ohm"][index].as_array().unwrap();
+    let z = |i: usize, j: usize| {
+        (
+            rows[i][j]["re"].as_f64().unwrap(),
+            rows[i][j]["im"].as_f64().unwrap(),
+        )
+    };
+    excitation
+        .iter()
+        .enumerate()
+        .map(|(i, port_i)| {
+            let (mut vr, mut vi) = (0.0, 0.0);
+            for (j, port_j) in excitation.iter().enumerate() {
+                let (zr, zim) = z(i, j);
+                vr += zr * port_j.0 - zim * port_j.1;
+                vi += zim * port_j.0 + zr * port_j.1;
+            }
+            0.5 * (port_i.0 * vr + port_i.1 * vi)
+        })
+        .sum()
+}
+
+/// The largest distance, in amperes, between two filament current
+/// distributions of the same layout.
+fn separation(a: &[Vec<(f64, f64)>], b: &[Vec<(f64, f64)>]) -> f64 {
+    a.iter()
+        .flatten()
+        .zip(b.iter().flatten())
+        .map(|(a, b)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt())
+        .fold(0.0, f64::max)
+}
+
+/// Issue #500: `--excitation` names the port currents `--currents` solves
+/// for, on both invocation forms and both solve paths. The default is the
+/// unit excitation, echoed as `[re, im]` pairs; differential, common-mode,
+/// port-2-only and quadrature phasors each give their own distribution —
+/// exactly the linear combination of the per-port ones — and the power the
+/// ports deliver through the sweep's own `Z` is the power the currents
+/// dissipate. The sweep itself, and `Zc.mat`, do not depend on the
+/// excitation.
+#[test]
+fn excitation_selects_the_port_currents_on_both_forms_and_paths() {
+    type Combine = fn((f64, f64), (f64, f64)) -> (f64, f64);
+    fn differential(p1: (f64, f64), p2: (f64, f64)) -> (f64, f64) {
+        (p1.0 - p2.0, p1.1 - p2.1)
+    }
+    fn common(p1: (f64, f64), p2: (f64, f64)) -> (f64, f64) {
+        (p1.0 + p2.0, p1.1 + p2.1)
+    }
+    fn port2_only(_: (f64, f64), p2: (f64, f64)) -> (f64, f64) {
+        p2
+    }
+    fn quadrature(p1: (f64, f64), p2: (f64, f64)) -> (f64, f64) {
+        (p1.0 - p2.1, p1.1 + p2.0)
+    }
+    let cases: [(&str, [[f64; 2]; 2], Combine); 4] = [
+        ("1,-1", [[1.0, 0.0], [-1.0, 0.0]], differential),
+        ("1,1", [[1.0, 0.0], [1.0, 0.0]], common),
+        ("0,1", [[0.0, 0.0], [1.0, 0.0]], port2_only),
+        ("1,0+1j", [[1.0, 0.0], [0.0, 1.0]], quadrature),
+    ];
+
+    let directory = scratch("excitation");
+    let deck = fixture("twobar.inp");
+    let deck = deck.to_str().unwrap();
+    let bare: &[&str] = &[deck];
+    let subcommand: &[&str] = &["run", deck];
+
+    for solver in ["dense", "iterative"] {
+        let run = |form: &[&str], excitation: Option<&str>| {
+            let mut args: Vec<&str> = form.to_vec();
+            args.extend_from_slice(&["--solver", solver, "--currents", "i.csv"]);
+            if let Some(spec) = excitation {
+                args.extend_from_slice(&["--excitation", spec]);
+            }
+            let output = fasterhenry(&directory, &args);
+            assert!(
+                output.status.success(),
+                "{solver} {form:?} {excitation:?}: {}",
+                stderr(&output)
+            );
+            let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let csv = std::fs::read_to_string(directory.join("i.csv")).unwrap();
+            (json, filament_currents(&csv))
+        };
+
+        // The default is the unit excitation, and both forms agree.
+        let (default_json, port1) = run(bare, None);
+        assert_eq!(
+            default_json["currents"]["excitation"],
+            serde_json::json!([[1.0, 0.0], [0.0, 0.0]]),
+            "{solver}"
+        );
+        let (_, port2) = run(bare, Some("0,1"));
+        let (run_json, run_currents) = run(subcommand, Some("1,-1"));
+        let (bare_json, bare_currents) = run(bare, Some("1,-1"));
+        assert_eq!(run_json["currents"], bare_json["currents"], "{solver}");
+        assert_eq!(run_currents, bare_currents, "{solver}");
+
+        let mut seen = vec![port1.clone()];
+        for (spec, echo, combine) in cases {
+            let (json, currents) = run(bare, Some(spec));
+            assert_eq!(
+                json["currents"]["excitation"],
+                serde_json::json!(echo),
+                "{solver}: {spec}"
+            );
+            assert_eq!(currents.len(), port1.len(), "{solver}: {spec}");
+            // The distribution is the per-port ones combined as the
+            // excitation says — sign, order and phase included.
+            let mut gap = 0.0_f64;
+            for ((rows, p1), p2) in currents.iter().zip(&port1).zip(&port2) {
+                assert_eq!(rows.len(), p1.len(), "{solver}: {spec}");
+                for ((current, a), b) in rows.iter().zip(p1).zip(p2) {
+                    let expected = combine(*a, *b);
+                    gap = gap
+                        .max((current.0 - expected.0).abs())
+                        .max((current.1 - expected.1).abs());
+                }
+            }
+            assert!(
+                gap < 1e-8,
+                "{solver}: {spec} deviates from its linear combination by {gap:e}"
+            );
+            // And so it is a distribution of its own.
+            for other in &seen {
+                assert!(
+                    separation(&currents, other) > 1e-3,
+                    "{solver}: {spec} repeats another excitation's distribution"
+                );
+            }
+            seen.push(currents);
+
+            // Power balance: what the ports deliver through Z is what the
+            // filaments dissipate.
+            let excitation: Vec<(f64, f64)> = echo.iter().map(|[re, im]| (*re, *im)).collect();
+            for (index, entry) in json["currents"]["by_frequency"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+            {
+                let dissipated = entry["power_balance"]["dissipated_w"].as_f64().unwrap();
+                let delivered = delivered_power(&json, index, &excitation);
+                assert!(
+                    (delivered - dissipated).abs() <= 1e-9 * dissipated,
+                    "{solver}: {spec} at {} Hz: {delivered} vs {dissipated}",
+                    json["frequencies_hz"][index]
+                );
+                assert!(
+                    entry["power_balance"]["relative_residual"]
+                        .as_f64()
+                        .unwrap()
+                        < 1e-9,
+                    "{solver}: {spec}: {entry}"
+                );
+            }
+            // The sweep does not depend on the excitation.
+            assert_eq!(
+                json["impedance_ohm"], default_json["impedance_ohm"],
+                "{solver}: {spec}"
+            );
+        }
+    }
+
+    // Nor does `Zc.mat`.
+    let plain = fasterhenry(
+        &directory,
+        &[deck, "--solver", "iterative", "--zc-mat", "plain.mat"],
+    );
+    assert!(plain.status.success(), "{}", stderr(&plain));
+    let excited = fasterhenry(
+        &directory,
+        &[
+            deck,
+            "--solver",
+            "iterative",
+            "--zc-mat",
+            "excited.mat",
+            "--currents",
+            "i.csv",
+            "--excitation",
+            "1,0+1j",
+        ],
+    );
+    assert!(excited.status.success(), "{}", stderr(&excited));
+    assert_eq!(
+        std::fs::read(directory.join("plain.mat")).unwrap(),
+        std::fs::read(directory.join("excited.mat")).unwrap()
+    );
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// `--excitation` fails cleanly — non-zero exit, the diagnostic on stderr,
+/// no result on stdout — when there is no `--currents` for it to excite,
+/// or when it is not one finite phasor per port. Each diagnostic names
+/// `--excitation` and what is wrong.
+#[test]
+fn invalid_excitations_are_named_errors() {
+    let directory = scratch("excitation-refused");
+    let deck = fixture("twobar.inp");
+    let deck = deck.to_str().unwrap();
+    let csv = directory.join("i.csv");
+    let valid = fasterhenry(
+        &directory,
+        &["run", deck, "--currents", "i.csv", "--excitation", "-1,1"],
+    );
+    assert!(valid.status.success(), "{}", stderr(&valid));
+    let original_csv = std::fs::read(&csv).unwrap();
+    assert!(!original_csv.is_empty());
+
+    for (args, named) in [
+        // Without --currents, on both forms: the missing flag is named.
+        (
+            vec![deck, "--excitation", "1,-1"],
+            "--excitation needs --currents",
+        ),
+        (
+            vec!["run", deck, "--excitation", "1,-1"],
+            "--excitation needs --currents",
+        ),
+        // Wrong port count: expected and supplied, too few and too many.
+        (
+            vec!["run", deck, "--currents", "i.csv", "--excitation", "1"],
+            "1 entry, but the problem has 2 ports",
+        ),
+        (
+            vec![deck, "--currents", "i.csv", "--excitation", "1,0,0"],
+            "3 entries, but the problem has 2 ports",
+        ),
+        // Non-finite components.
+        (
+            vec!["run", deck, "--currents", "i.csv", "--excitation", "1,nan"],
+            "entry 2: 'nan' is not a finite phasor",
+        ),
+        (
+            vec!["run", deck, "--currents", "i.csv", "--excitation", "inf,1"],
+            "entry 1: 'inf' is not a finite phasor",
+        ),
+        // Malformed tokens.
+        (
+            vec!["run", deck, "--currents", "i.csv", "--excitation", "1,abc"],
+            "entry 2: 'abc' is not a phasor",
+        ),
+        (
+            vec!["run", deck, "--currents", "i.csv", "--excitation", "1;2"],
+            "entry 1: '1;2' is not a phasor",
+        ),
+        (
+            vec!["run", deck, "--currents", "i.csv", "--excitation", "1,2j3"],
+            "entry 2: '2j3' is not a phasor",
+        ),
+        (
+            vec!["run", deck, "--currents", "i.csv", "--excitation", "1,"],
+            "entry 2: '' is not a phasor",
+        ),
+    ] {
+        let output = fasterhenry(&directory, &args);
+        assert!(
+            !output.status.success(),
+            "{args:?} should have been refused, got {}",
+            stderr(&output)
+        );
+        let message = stderr(&output);
+        assert!(
+            message.contains("--excitation") && message.contains(named),
+            "{args:?}: {message}"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "{args:?}: no result on a refused run"
+        );
+        assert!(
+            std::fs::read(&csv).unwrap() == original_csv,
+            "{args:?}: refusal changed the existing currents CSV"
+        );
+    }
+
+    // A portless problem has nothing to excite, whatever the phasors.
+    let mut problem = fasterhenry_cli::read_inputs(&fixture("twobar.inp")).unwrap();
+    problem.ports.clear();
+    let document = directory.join("noports.json");
+    std::fs::write(&document, serde_json::to_string(&problem).unwrap()).unwrap();
+    let output = fasterhenry(
+        &directory,
+        &[
+            "run",
+            document.to_str().unwrap(),
+            "--currents",
+            "i.csv",
+            "--excitation",
+            "1",
+        ],
+    );
+    assert!(!output.status.success(), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(
+        message.contains("--excitation") && message.contains("no ports"),
+        "{message}"
+    );
+    assert!(output.stdout.is_empty());
+    assert!(
+        std::fs::read(&csv).unwrap() == original_csv,
+        "portless problem changed the existing currents CSV"
+    );
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// Issue #295: a run with a conductivity model adds an additive
+/// `conductivity` object to its JSON — one entry per assigned segment with
+/// the model, its assumptions and the inputs, and the effective σ the segment
+/// was solved with — on stdout and in `--json`, beside the `currents` block
+/// when that is asked for too. The echo equals the library's report, and a
+/// control with the echoed σ solved as a plain constant reproduces the
+/// modeled impedances. A run without a model still prints the plain result:
+/// no `conductivity` key, and nothing else moved.
+#[test]
+fn conductivity_model_is_echoed_in_the_json_result() {
+    let directory = scratch("conductivity-echo");
+    let mut document = serde_json::json!({
+        "geometry": {
+            "nodes": [{ "x": 0.0, "y": 0.0, "z": 0.0 }, { "x": 1e-5, "y": 0.0, "z": 0.0 }],
+            "segments": [
+                { "a": 0, "b": 1, "width": 68e-9, "height": 45e-9, "sigma": 5.8e7 }
+            ]
+        },
+        "ports": [{ "positive": 0, "negative": 1 }],
+        "discretization": { "uniform": { "nw": 3, "nh": 2 } },
+        "frequencies_hz": [0.0, 1e9],
+        "conductivity": {
+            "temperature_k": 358.15,
+            "reference_temperature_k": 293.15,
+            "size_effects": true,
+            "segments": [{ "material": "cu", "alpha_per_k": 0.003947 }]
+        }
+    });
+    let write = |name: &str, document: &serde_json::Value| {
+        let path = directory.join(name);
+        std::fs::write(&path, document.to_string()).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let wire = write("wire.json", &document);
+
+    let modeled = fasterhenry(&directory, &["run", &wire]);
+    assert!(modeled.status.success(), "{}", stderr(&modeled));
+    let stdout: serde_json::Value = serde_json::from_slice(&modeled.stdout).unwrap();
+    assert_eq!(stdout["schema_version"], 1);
+    let to_file = fasterhenry(&directory, &["run", &wire, "--json", "out.json"]);
+    assert!(to_file.status.success(), "{}", stderr(&to_file));
+    assert!(
+        to_file.stdout.is_empty(),
+        "--json redirects the result from stdout"
+    );
+    let file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(directory.join("out.json")).unwrap()).unwrap();
+    let mut stdout_untimed = stdout.clone();
+    stdout_untimed["provenance"]["timing"] = serde_json::Value::Null;
+    let mut file_untimed = file;
+    file_untimed["provenance"]["timing"] = serde_json::Value::Null;
+    assert_eq!(
+        stdout_untimed, file_untimed,
+        "--json writes what stdout prints"
+    );
+
+    // The echo is the library's report, to the last digit.
+    let problem: fasterhenry_cli::Problem = serde_json::from_value(document.clone()).unwrap();
+    let report = fasterhenry_cli::materials::effective_conductivity(&problem)
+        .unwrap()
+        .unwrap();
+    let echo = stdout["conductivity"]
+        .as_object()
+        .expect("the conductivity echo");
+    assert_eq!(echo.len(), 5, "{echo:?}");
+    assert_eq!(
+        stdout["conductivity"],
+        serde_json::to_value(&report).unwrap()
+    );
+    assert_eq!(
+        stdout["conductivity"]["segments"][0]["model"],
+        "chawla_eq6_wire"
+    );
+    let sigma = report.segments[0].effective_sigma_s_per_m;
+    assert!(sigma < 5.8e7);
+
+    // The same line as a plain constant with the echoed σ solves identically.
+    document["geometry"]["segments"][0]["sigma"] = serde_json::json!(sigma);
+    document.as_object_mut().unwrap().remove("conductivity");
+    let control = fasterhenry(&directory, &["run", &write("control.json", &document)]);
+    assert!(control.status.success(), "{}", stderr(&control));
+    let mut control_json: serde_json::Value = serde_json::from_slice(&control.stdout).unwrap();
+    assert!(
+        control_json.get("conductivity").is_none(),
+        "a run without a model prints no `conductivity` key"
+    );
+    let keys: Vec<&str> = control_json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "frequencies_hz",
+            "impedance_ohm",
+            "ports",
+            "provenance",
+            "schema_version"
+        ],
+        "the plain result's keys are exactly what they were"
+    );
+    let mut modeled_json = stdout.clone();
+    modeled_json.as_object_mut().unwrap().remove("conductivity");
+    for json in [&mut modeled_json, &mut control_json] {
+        json["provenance"]["timing"] = serde_json::Value::Null;
+    }
+    assert_eq!(
+        modeled_json, control_json,
+        "the echoed σ is the σ that was solved"
+    );
+
+    // The block composes with `--currents`.
+    let both = fasterhenry(&directory, &["run", &wire, "--currents", "i.csv"]);
+    assert!(both.status.success(), "{}", stderr(&both));
+    let both: serde_json::Value = serde_json::from_slice(&both.stdout).unwrap();
+    assert!(both["currents"].is_object());
+    assert_eq!(both["conductivity"], stdout["conductivity"]);
+
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn plane_and_modeled_vias_match_the_echoed_sigma() {
+    let directory = scratch("plane-conductivity");
+    let solve = |doc: &serde_json::Value| {
+        std::fs::write(directory.join("plane.json"), doc.to_string()).unwrap();
+        let output = fasterhenry(
+            &directory,
+            &["run", "plane.json", "--currents", "plane.csv"],
+        );
+        assert!(output.status.success(), "{}", stderr(&output));
+        let mut result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        result["provenance"]["timing"] = serde_json::Value::Null;
+        result
+    };
+    let mut doc: serde_json::Value = serde_json::from_str(include_str!("data/plane.json")).unwrap();
+    doc["conductivity"] = serde_json::json!({
+        "temperature_k": 358.15, "reference_temperature_k": 293.15,
+        "segments": [{"material": "cu", "alpha_per_k": 0.003947}, null]
+    });
+    doc["discretization"] = serde_json::json!({"per_segment": [{"nw":2,"nh":1},{"nw":1,"nh":1}]});
+    doc["coupling"] =
+        serde_json::json!({"segment_groups": ["vias","vias"], "couples": [["vias",""]]});
+    let mut modeled = solve(&doc);
+    let report = modeled
+        .as_object_mut()
+        .unwrap()
+        .remove("conductivity")
+        .unwrap();
+    assert_eq!(report["segments"].as_array().unwrap().len(), 1);
+    let sigma = &report["segments"][0]["effective_sigma_s_per_m"];
+    assert!(sigma.as_f64().unwrap() < 5.8e7);
+    assert_eq!(modeled["provenance"]["counts"]["filaments"], 39);
+    doc["geometry"]["segments"][0]["sigma"] = sigma.clone();
+    doc.as_object_mut().unwrap().remove("conductivity");
+    assert_eq!(modeled, solve(&doc));
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// Issue #295: a model the solve refuses is a named error on stderr with a
+/// nonzero exit and no result on stdout — here a Cu wire narrower than the
+/// mean free path, and an unknown material at parse time.
+#[test]
+fn an_invalid_conductivity_model_is_a_named_error() {
+    let directory = scratch("conductivity-refused");
+    let mut document = serde_json::json!({
+        "geometry": {
+            "nodes": [{ "x": 0.0, "y": 0.0, "z": 0.0 }, { "x": 1e-5, "y": 0.0, "z": 0.0 }],
+            "segments": [
+                { "a": 0, "b": 1, "width": 30e-9, "height": 45e-9, "sigma": 5.8e7 }
+            ]
+        },
+        "ports": [{ "positive": 0, "negative": 1 }],
+        "discretization": { "uniform": { "nw": 3, "nh": 2 } },
+        "frequencies_hz": [0.0],
+        "conductivity": {
+            "temperature_k": 293.15,
+            "reference_temperature_k": 293.15,
+            "size_effects": true,
+            "segments": [{ "material": "cu" }]
+        }
+    });
+    for (width, material, named) in [
+        (30e-9, "cu", "mean free path"),
+        (68e-9, "al", "unknown variant `al`"),
+    ] {
+        document["geometry"]["segments"][0]["width"] = serde_json::json!(width);
+        document["conductivity"]["segments"][0]["material"] = serde_json::json!(material);
+        let path = directory.join("wire.json");
+        std::fs::write(&path, document.to_string()).unwrap();
+        let output = fasterhenry(&directory, &["run", path.to_str().unwrap()]);
+        assert!(
+            !output.status.success(),
+            "must exit nonzero: {}",
+            stderr(&output)
+        );
+        assert!(stderr(&output).contains(named), "{}", stderr(&output));
+        assert!(output.stdout.is_empty(), "no result on a refused run");
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// The README's pasted `$ fasterhenry --help` block is the crates.io page's
 /// only in-page option reference, so it is pinned here to the command's real
 /// rendered long help: when an `#[arg]` doc comment changes, this fails on
@@ -841,4 +1371,71 @@ fn readme_help_block_matches_rendered_long_help() {
             marker + 2 + offset
         );
     }
+}
+
+#[test]
+fn a_broadband_export_leaves_the_single_frequency_one_unchanged() {
+    let directory = scratch("spice-broadband");
+    let input = fixture("spiral.inp");
+    let input = input.to_str().unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["run", input, "--json", "out.json", "--spice", "one.cir"];
+        args.extend_from_slice(extra);
+        let output = fasterhenry(&directory, &args);
+        assert!(output.status.success(), "{}", stderr(&output));
+        (
+            std::fs::read(directory.join("one.cir")).unwrap(),
+            stderr(&output),
+        )
+    };
+    let (alone, _) = run(&[]);
+    let (beside, report) = run(&["--spice-broadband", "band.cir", "--spice-band", "0", "1e9"]);
+    assert_eq!(alone, beside);
+    let netlist = std::fs::read_to_string(directory.join("band.cir")).unwrap();
+    for text in [&report, &netlist] {
+        assert!(text.contains(" of 40 modes; band 0e0 to 1e9 Hz; largest relative error "));
+        assert!(text.contains("(requested 1e-3)"));
+    }
+    assert!(netlist.contains("\n.subckt spiral p1 n1\n"), "{netlist}");
+    assert!(netlist.ends_with(".ends spiral\n"), "{netlist}");
+}
+
+#[test]
+fn a_broadband_export_that_cannot_be_built_is_an_error_and_writes_nothing() {
+    let directory = scratch("spice-broadband-refused");
+    let input = fixture("spiral.inp");
+    let input = input.to_str().unwrap();
+    let base = ["run", input, "--json", "out.json"];
+    let band = ["--spice-broadband", "band.cir", "--spice-band", "0", "1e9"];
+    for (extra, needle) in [
+        (&["--solver", "iterative"][..], "has no modal reduction"),
+        (&["--spice-tol=-1"][..], "invalid tolerance"),
+    ] {
+        let args: Vec<&str> = base.iter().chain(&band).chain(extra).copied().collect();
+        let output = fasterhenry(&directory, &args);
+        assert!(!output.status.success());
+        assert!(stderr(&output).contains(needle), "{}", stderr(&output));
+    }
+    // The new output is a destination like the others.
+    let (_, before) = deck_in(&directory, "deck.inp");
+    let output = fasterhenry(
+        &directory,
+        &[
+            "run",
+            "deck.inp",
+            "--spice-broadband",
+            "deck.inp",
+            "--spice-band",
+            "0",
+            "1e9",
+        ],
+    );
+    assert_refused(&output, &["--spice-broadband", "is the input"]);
+    assert_eq!(std::fs::read(directory.join("deck.inp")).unwrap(), before);
+    for extra in [&band[..2], &band[2..]] {
+        let args: Vec<&str> = base.iter().chain(extra).copied().collect();
+        assert!(!fasterhenry(&directory, &args).status.success());
+    }
+    assert!(!directory.join("out.json").exists());
+    assert!(!directory.join("band.cir").exists());
 }

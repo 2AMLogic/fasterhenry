@@ -299,6 +299,10 @@ echo "Testing the merge-pr floor covers every fail-closed sub-subcommand (#8967)
 # tree-checks (#10026) is `open` BY CONSTRUCTION: _check_tree_checks only calls it when .loom/config.json
 # declares merge.treeChecks (opt-in), so no repo that has not opted in is gated on a daemon carrying it; an
 # opted-in repo on an older binary is refused (fail closed) and told to roll the host.
+# pre-merge-guards (#8191 orchestrator slice) is `open`: a binary without the verb, or one that
+# is dispatched and gives no result, hands the merge-ordering, version-policy and workflow-scope
+# guards back to their retained shell functions -- each of which already failed open on a fault
+# of its own -- so no merge is refused for a daemon one release behind.
 MERGE_PR_VERB_TABLE="verdict-contradiction closed 0.19.172
 required-checks open -
 tree-checks open -
@@ -309,16 +313,35 @@ hold-state open -
 stacked-children open -
 retarget-children open -
 version-policy open -
+post-merge-bookkeeping open -
 partial-reset open -
 partial-comment open -
 loom-pr-override-comment open -
 closed-building open -
 worktree-contains open -
 pr-state open -
+merge-exec open -
 merge-route open -
 workflow-scope open -
 post-merge-cleanup open -
-release-hold open -"
+release-hold open -
+pre-merge-guards open -
+review-signal-guards open -
+merge-precondition open -"
+# review-signal-guards (#8191 slice) is `open` although the guards it runs
+# (loom-pr-guard, verdict-contradiction) are `closed`: a binary lacking the
+# verb is never dispatched — merge-pr.sh probes `merge-pr --help` and runs the
+# same three retained functions instead, each through its own verb and its own
+# floor — so the verb itself refuses nothing a host with an older daemon did
+# not already refuse, and it raises no floor.
+# merge-precondition (#8191 slice) is `open` for the same reason: a binary lacking
+# the verb is never dispatched (merge-pr.sh probes `merge-pr --help`), and the
+# retained shell steps it runs instead carry the required-context gate through
+# its own fail-open verb, so the verb raises no floor. Its forge-read failures
+# DO refuse, but only a binary that has the verb can report one.
+# post-merge-bookkeeping (#15714) is `open`: it runs only on a host with no
+# live daemon, after the merge, and a binary without the verb changes no
+# issue and names the manual remedy.
 
 # Shared comparison, so the controls below exercise the SAME logic the real
 # assertion does rather than a paraphrase of it. `sort -V` over a here-string
@@ -541,17 +564,20 @@ awk '
 assert_contains "$(cat "$GATE_FILE")" "_post_merge_cleanup" "the cleanup gate block was extracted from merge-pr.sh"
 
 # The sourced gate block consumes FORGE_TYPE / WORKTREE_PATH_OVERRIDE /
-# REMOVE_IGNORED / CLEANUP_WORKTREE; shellcheck cannot follow the dynamic
-# `source "$GATE_FILE"` and sees dead assignments. A directive placed before the
-# function covers its whole body. The two opt-outs ($4 / $5, defaulting to
-# merge-pr.sh's own defaults) are always assigned, so an ambient value can never
-# stand in for a flag a case did not pass.
+# REMOVE_IGNORED / CLEANUP_WORKTREE / DAEMON_FOLLOWS_UP; shellcheck cannot
+# follow the dynamic `source "$GATE_FILE"` and sees dead assignments. A
+# directive placed before the function covers its whole body. The opt-outs
+# ($4 / $5, defaulting to merge-pr.sh's own defaults) are always assigned, so
+# an ambient value can never stand in for a flag a case did not pass.
+# $6 is DAEMON_FOLLOWS_UP (default true: a daemon is live), which
+# _post_merge_follow_up sets at the confirmed-merge choke point.
 # shellcheck disable=SC2034
-_gate_run() { # <FORGE_TYPE|-> <WORKTREE_PATH_OVERRIDE> <REMOVE_IGNORED> [CLEANUP_WORKTREE] [CLEANUP_PRIMARY_CHECKOUT]
+_gate_run() { # <FORGE_TYPE|-> <WORKTREE_PATH_OVERRIDE> <REMOVE_IGNORED> [CLEANUP_WORKTREE] [CLEANUP_PRIMARY_CHECKOUT] [DAEMON_FOLLOWS_UP]
     (
         if [[ "$1" == "-" ]]; then unset FORGE_TYPE; else FORGE_TYPE="$1"; fi
         WORKTREE_PATH_OVERRIDE="$2"; REMOVE_IGNORED="$3"
         CLEANUP_WORKTREE="${4:-true}"; CLEANUP_PRIMARY_CHECKOUT="${5:-true}"
+        DAEMON_FOLLOWS_UP="${6:-true}"
         _post_merge_cleanup() { echo "INLINE-CLEANUP"; }
         info() { echo "DAEMON-HANDLED"; }
         # shellcheck disable=SC1090
@@ -565,18 +591,32 @@ assert_eq "INLINE-CLEANUP" "$(_gate_run github /tmp/x false)" "github: explicit 
 assert_eq "INLINE-CLEANUP" "$(_gate_run github "" true)" "github: --remove-ignored still cleans inline"
 
 # #15258: the two opt-outs on the DEFAULT GitHub path pin CURRENT behaviour, so
-# that a later change to either arm is deliberate rather than accidental. The
-# gate block reads only CLEANUP_WORKTREE and on this path never reaches
-# _post_merge_cleanup, so neither opt-out is honoured: the daemon's
-# merge-observation pass owns cleanup (#14905) and has no channel for them.
-# --no-cleanup-worktree: CLEANUP_WORKTREE=false makes the elif false too, so
-# the gate is silent -- neither arm runs.
+# that a later change to either arm is deliberate rather than accidental. On
+# that path WITH a daemon live the gate block reads only CLEANUP_WORKTREE and
+# never reaches _post_merge_cleanup, so neither opt-out is honoured: the
+# daemon's merge-observation pass owns cleanup (#14905) and has no channel for
+# them. --no-cleanup-worktree: CLEANUP_WORKTREE=false makes the elif false too,
+# so the gate is silent -- neither arm runs.
 assert_eq "" "$(_gate_run github "" false false true)" \
   "github: --no-cleanup-worktree alone reaches neither arm (pins current behaviour, #15258)"
 # --no-cleanup-primary: CLEANUP_WORKTREE is still true, so the daemon-handled
 # advisory still fires; the primary opt-out itself changes nothing.
 assert_eq "DAEMON-HANDLED" "$(_gate_run github "" false true false)" \
   "github: --no-cleanup-primary alone still prints the daemon-handled advisory (pins current behaviour, #15258)"
+
+# #15714: with no live loom-daemon on the host nothing observes the merge, so
+# the same gate runs the cleanup inline, and the two opt-outs the daemon's
+# pass cannot see are honoured again on that path (by _post_merge_cleanup).
+assert_eq "INLINE-CLEANUP" "$(_gate_run github "" false - - false)" \
+  "github, no daemon: default cleanup runs inline (#15714)"
+assert_eq "INLINE-CLEANUP" "$(_gate_run github "" false false true false)" \
+  "github, no daemon: --no-cleanup-worktree still reaches _post_merge_cleanup, which honours it (#15714)"
+assert_eq "INLINE-CLEANUP" "$(_gate_run github "" false true false false)" \
+  "github, no daemon: --no-cleanup-primary still reaches _post_merge_cleanup, which honours it (#15714)"
+assert_eq "INLINE-CLEANUP" "$(_gate_run gitea "" false - - true)" \
+  "gitea with a daemon live: nothing changes (the merge-observation pass is GitHub-only)"
+assert_contains "$(cat "$GATE_FILE")" 'DAEMON_FOLLOWS_UP' \
+  "the cleanup gate reads the decision _post_merge_follow_up recorded (#15714)"
 
 echo ""
 echo "Testing the CI gate agrees merge-pr.sh's dependencies are declared…"

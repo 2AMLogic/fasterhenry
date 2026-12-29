@@ -1,0 +1,4 @@
+# Keep the reviewed-tip transaction check until Repo Skills ships it upstream.
+# The Claude command is the source-equivalent copy. Render the Codex skill from it.
+.claude/commands/repo/branches.md
+.agents/skills/repo-branches/SKILL.md

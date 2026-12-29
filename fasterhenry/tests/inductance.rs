@@ -20,8 +20,8 @@ use fasterhenry::inductance::{
 };
 use fasterhenry::{
     discretize, mutual_batch, mutual_batch_detailed, mutual_inductance, partial_inductance_matrix,
-    partial_inductance_matrix_detailed, self_inductance, Filament, KernelError, MutualBatch, Node,
-    Segment, MU0,
+    partial_inductance_matrix_detailed, partial_inductance_matrix_masked_with, self_inductance,
+    Filament, KernelError, MutualBatch, Node, PairMask, Segment, MU0,
 };
 use nalgebra::{DMatrix, Vector3};
 
@@ -916,6 +916,16 @@ fn detailed_matrix_mirrors_unresolved_entries_and_preserves_self_terms() {
 }
 
 #[test]
+fn pair_mask_symmetrizes_the_predicate_and_keeps_the_diagonal() {
+    let mask = PairMask::from_groups(vec![0, 1, 2], 3, |a, b| (a, b) == (1, 0));
+    for i in 0..3 {
+        for j in 0..3 {
+            assert_eq!(mask.keeps(i, j), i == j || (i < 2 && j < 2));
+        }
+    }
+}
+
+#[test]
 fn detailed_batches_preserve_empty_shapes() {
     let one = [bar_x(1.0, 0.1, 0.05)];
     for (rows, cols) in [(&[][..], &one[..]), (&one[..], &[][..]), (&[][..], &[][..])] {
@@ -931,6 +941,70 @@ fn detailed_batches_preserve_empty_shapes() {
         &partial_inductance_matrix_detailed(&one).unwrap(),
         &one,
         &one,
+    );
+    assert_eq!(partial_inductance_matrix(&[]).unwrap().shape(), (0, 0));
+    assert_eq!(
+        partial_inductance_matrix(&one).unwrap(),
+        DMatrix::from_element(1, 1, self_inductance(&one[0]))
+    );
+    let empty_mask = PairMask::from_groups(Vec::new(), 0, |_, _| true);
+    let masked_empty = partial_inductance_matrix_masked_with(&[], &empty_mask, |_, _| {
+        panic!("kernel must not be called for an empty filament slice")
+    })
+    .unwrap();
+    assert_eq!(masked_empty.shape(), (0, 0));
+    let single_mask = PairMask::from_groups(vec![0], 1, |_, _| true);
+    let masked_one =
+        partial_inductance_matrix_masked_with(&one, &single_mask, mutual_inductance).unwrap();
+    assert_eq!(
+        masked_one,
+        DMatrix::from_element(1, 1, self_inductance(&one[0]))
+    );
+}
+
+#[test]
+fn masked_matrix_reports_first_error_in_row_major_order_under_concurrency() {
+    let extreme = bar_x(1.0, 1e-100, 1e-100);
+    let kernel_error = mutual_inductance(&extreme, &extreme).unwrap_err();
+    let filaments: Vec<Filament> = (0..16)
+        .map(|i| filament([i as f64, 0.0, 0.0], [i as f64, 1.0, 0.0], 0.1, 0.05))
+        .collect();
+    // Group 0 holds filament 0; group 1 holds filaments 1..16. Cross pairs
+    // (0, j) for j >= 1 are masked out and must never be evaluated or error.
+    let groups: Vec<usize> = (0..filaments.len()).map(|i| usize::from(i > 0)).collect();
+    let mask = PairMask::from_groups(groups, 2, |a, b| a == b);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    // Delay row 1's error so rows 2..16 fail first on other threads; the
+    // returned error must still be the earliest failing pair (1, 2).
+    let error = pool
+        .install(|| {
+            partial_inductance_matrix_masked_with(&filaments, &mask, |a, b| {
+                let i = a.start().x.round() as usize;
+                let j = b.start().x.round() as usize;
+                assert!(
+                    mask.keeps(i, j),
+                    "masked-out pair ({i}, {j}) must not be called"
+                );
+                if (i, j) == (1, 2) {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    return Err(kernel_error.clone());
+                }
+                if i >= 2 && i == j {
+                    return Err(kernel_error.clone());
+                }
+                Ok(0.0)
+            })
+        })
+        .unwrap_err();
+    assert_eq!(
+        error,
+        KernelError::NotFinite {
+            first: 1,
+            second: 2
+        }
     );
 }
 

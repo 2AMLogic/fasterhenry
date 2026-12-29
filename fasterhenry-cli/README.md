@@ -56,8 +56,20 @@ Options:
       --spice-freq <HZ>
           The frequency for `--spice`, in hertz; default: the last one
 
+      --spice-broadband <OUT_CIR>
+          Write a broadband SPICE subcircuit from the modal reduction, valid over `--spice-band` within `--spice-tol`. Dense solver only; limits are in `docs/output-formats.md`
+
+      --spice-band <FMIN_HZ> <FMAX_HZ>
+          The band of `--spice-broadband`: lower and upper edge, hertz
+
+      --spice-tol <REL>
+          The largest relative impedance error `--spice-broadband` may make over its band; 0 keeps every mode. Default: 1e-3
+
       --currents <OUT_CSV>
-          Write the filament currents as CSV (one row per filament per frequency, streamed) for 1 A into port 1 with the other ports open, and add a `currents` block (power balance, per-segment sums, per-conductor peak current density) to the JSON result. Columns, units and the power convention are in `docs/output-formats.md`
+          Write the filament currents as CSV (one row per filament per frequency, streamed) for 1 A into port 1 with the other ports open, or for the port currents `--excitation` gives, and add a `currents` block (power balance, per-segment sums, per-conductor peak current density) to the JSON result. Columns, units and the power convention are in `docs/output-formats.md`
+
+      --excitation <PHASORS>
+          The port currents `--currents` solves for: one peak phasor per port, in amperes, in port order. An entry is a real literal (`1`, `-1`, `2.5e-3`), rectangular `re+imj` / `re-imj` (`0+1j`, `1-2j`) or pure imaginary `imj` (`1j`); `1,-1` is differential and `1,1` common mode. Default: 1 A into port 1, the other ports open
 
       --solver <SOLVER>
           Which solve path to use. `auto` keeps the dense path up to `fasterhenry::DENSE_PATH_MAX_FILAMENTS` filaments and switches to the matrix-free precorrected-FFT + GMRES path above it; `dense` and `iterative` force one. A deck that truncates coupling (`.couples`) is dense-only
@@ -221,6 +233,11 @@ Three further outputs are optional:
 - `--spice out.cir [--spice-freq HZ]` — a SPICE subcircuit at one
   frequency (default: the last): coupled inductors for `L`, current-
   controlled sources for `R`.
+- `--spice-broadband out.cir --spice-band FMIN FMAX [--spice-tol REL]` — a
+  subcircuit valid over a band, for AC sweeps and transient runs, from the
+  dense path's modal reduction. The relative impedance error over the band
+  is at most `REL` (default `1e-3`; `0` keeps every mode). Dense solver
+  only, and an error rather than a fallback when there is no reduction.
 - `--currents out.csv` — the per-filament currents the solve already
   determines, for 1 A into port 1 with every other port open, at every
   frequency of the sweep: a streamed CSV with one row per filament per
@@ -228,6 +245,12 @@ Three further outputs are optional:
   the dissipated power. It also adds an additive `currents` block (power
   balance, per-segment sums, per-conductor peak current density) to the
   JSON result; `schema_version` stays 1.
+- `--currents out.csv --excitation 1,-1` — the same, for any multi-port
+  current excitation: one peak phasor per port in port order, in amperes,
+  each a real literal or rectangular (`0+1j`), so a return conductor's
+  crowding can be inspected under differential, common-mode, port-2-only
+  or quadrature excitation. The phasor applied is echoed in the `currents`
+  block. Needs `--currents`.
 
 No output may name the input file, and no two outputs may name the same
 file — counting relative and `./`/`../` spellings, symlinks and (on unix)
@@ -236,6 +259,120 @@ written, with both paths in the message. An unrelated existing file at an
 output path is replaced.
 
 All three formats are specified in
+[`docs/output-formats.md`](https://github.com/2AMLogic/fasterhenry/blob/main/docs/output-formats.md).
+
+## Conductivity model
+
+A segment's `sigma` is one bulk conductivity at one temperature. Two effects
+change the conductivity a real interconnect is solved with: its operating
+temperature, and — in lines whose width or thickness approach the electron
+mean free path — surface and grain-boundary scattering. A JSON problem
+document can declare an optional `conductivity` section for both, with its
+schema in
+[`docs/input-format.md`](https://github.com/2AMLogic/fasterhenry/blob/main/docs/input-format.md);
+a deck cannot, so every deck solves with the σ it declares. The model is
+opt-in and exact when it changes nothing: with size effects off at the
+reference temperature, and for every segment assigned `null`, the declared σ
+is what the solve uses, bit for bit.
+
+```json
+{
+  "geometry": { "nodes": [ … ], "segments": [ … ] },
+  "conductivity": {
+    "temperature_k": 358.15,
+    "reference_temperature_k": 293.15,
+    "size_effects": true,
+    "segments": [{ "material": "cu", "alpha_per_k": 0.003947 }]
+  },
+  "ports": [ … ],
+  "discretization": { … },
+  "frequencies_hz": [ … ]
+}
+```
+
+### What is solved
+
+For each assigned segment, with `σ` its declared conductivity in S/m and
+`Tref` its `reference_temperature_k`:
+
+1. `σ` **is** the bulk conductivity at `Tref`, whatever material is named:
+   `ρbulk(Tref) = 1/σ`. The published bulk resistivities below are
+   references for documentation and fixtures; the solve never reads them.
+2. **Temperature.** `ρbulk(T) = (1/σ) · [1 + α (T − Tref)]`, with `α` the
+   segment's `alpha_per_k` in K⁻¹. It is an input — there is no built-in
+   table of coefficients — and it is required whenever `temperature_k`
+   differs from `reference_temperature_k`.
+3. **Size**, only with `"size_effects": true`. The material's expression
+   gives `ρsize(Tref) = F · ρbulk(Tref)` from the segment's width and
+   height, and the excess is added **once**:
+   `ρeff(T) = ρbulk(T) + ρsize(Tref) − ρbulk(Tref)`. This is the
+   *fixed-excess* approximation: the size-induced excess is not scaled with
+   temperature, which holds near room temperature.
+4. `σeff = 1/ρeff` replaces the declared σ **before** the segment is
+   discretized and assembled — once, in shared preparation, on the dense
+   path, the iterative path and with `--currents`.
+
+### Materials and where their parameters come from
+
+Every value below was read from the publication cited with it.
+
+| `material` | expression | λ at room temperature | p | R, D | published bulk ρ at room temperature |
+|---|---|---|---|---|---|
+| `cu` | Chawla et al. Eq. (6), a rectangular wire | 39 nm | 0 | R = 0.30, D = 115 nm | 1.71 µΩ·cm |
+| `ru` | diffuse-surface Fuchs–Sondheimer film (Chawla et al. Eq. (1), p₁ = p₂ = 0) | 6.7 nm | 0 | — | 7.6 µΩ·cm, basal plane |
+| `co` | the same film expression | 19.5 nm | 0 | — | 5.6 µΩ·cm, basal plane |
+
+**Cu wires.** J. S. Chawla, F. Gstrein, K. P. O'Brien, J. S. Clarke and D.
+Gall, *Electron scattering at surfaces and grain boundaries in Cu thin films
+and wires*, [Phys. Rev. B 84, 235423
+(2011)](https://doi.org/10.1103/PhysRevB.84.235423), Eqs. (5)–(6) and §4.4:
+
+```text
+ρ/ρ0 = 1 + (3/8)(1 − p) λ (1/w + 1/h) + (3/2) α (1 + D/w),   α = (λ/D) R/(1 − R)
+```
+
+`w` is the lateral linewidth and `h` the film thickness: the **conducting
+cross-section after any liner or barrier is accounted for**. The first term
+is Dingle's rectangular-wire surface term (Eq. (5)), the second the
+Mayadas–Shatzkes grain term carrying the paper's semi-empirical `D/w`
+correction for narrow wires, where a grain boundary can span the whole
+line. Both `w` and `h` must **exceed λ = 39 nm**; a `cu` segment that does
+not is an error, never an extrapolation. `R = 0.30` and `D = 115 nm` are the
+paper's **small-grain** wire sample (§4.4, fitted with p = 0): properties of
+that sample, not of copper in general. Against that sample's measurements
+in Fig. 5 (298 K, 45 nm thick) the expression gives 3.64 against 3.62 µΩ·cm
+at 68 nm width and 2.84 against 2.95 µΩ·cm at 340 nm — 0.5 % and 3.8 %.
+
+**Ru and Co films.** E. Milosevic, S. Kerdsongpanya and D. Gall, *The
+Resistivity Size Effect in Epitaxial Ru(0001) and Co(0001) Layers*, IEEE
+Nanotechnology Symposium 2018, pp. 1–5
+([NSF PAR 10089436](https://par.nsf.gov/biblio/10089436)); the expression is
+Chawla et al., Eq. (1) with completely diffuse surfaces:
+
+```text
+σ/σ0 = 1 − (3/(2κ)) ∫₁^∞ (1/t³ − 1/t⁵)(1 − e^(−κt)) dt,   κ = h/λ
+```
+
+The segment's height is the film thickness and the transport is in the
+(0001) basal plane, the orientation the λ values were fitted for. It is a
+**wide-film** approximation: sidewall and grain-boundary scattering are
+neglected, as they were negligible in the epitaxial single-crystal films the
+fit describes — so it suits a blanket film or a wide line, not a narrow one.
+For a thick film the relative resistivity excess approaches `3/(8κ)`; for a
+thin one `σ/σ0` approaches `(3/4) κ ln(1/κ)`.
+
+**Temperature.** NBS Circular 31, *Copper Wire Tables* (4th edition),
+[§§1.1–1.2 and appendix 2](https://nvlpubs.nist.gov/nistpubs/Legacy/circ/nbscircular31e4.pdf):
+the volume resistivity of standard annealed copper is 1.7241 µΩ·cm at 20 °C
+and follows `ρ(T) = ρ20 [1 + (α20 + γ)(T − 20 °C)]` with the coefficient
+0.003 947 /K at 20 °C, which gives 1.5880 µΩ·cm at 0 °C — the coefficient in
+the example above. `alpha_per_k` is always the user's to supply for the
+metal at hand: aluminum, tungsten and a built-in coefficient table are
+deferred until readable sources exist for them (this repository's issue
+#477).
+
+The result JSON of a modeled run echoes every one of these inputs and the
+effective σ in an additive `conductivity` object, specified in
 [`docs/output-formats.md`](https://github.com/2AMLogic/fasterhenry/blob/main/docs/output-formats.md).
 
 ## License

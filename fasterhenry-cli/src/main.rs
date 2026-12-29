@@ -7,13 +7,19 @@
 
 #![forbid(unsafe_code)]
 
-use fasterhenry_cli::cli::{Invocation, RunArgs};
+use fasterhenry_cli::cli::{parse_excitation, Invocation, RunArgs};
 use fasterhenry_cli::inp::{decade_sweep, ParseOptions};
 use fasterhenry_cli::outputs::{validate_destinations, Destination};
-use fasterhenry_cli::spice::{subckt_name_from_path, write_spice_subckt};
-use fasterhenry_cli::{
-    read_inputs_reporting_with, run_reporting_with, run_with_currents, solver_for,
+use fasterhenry_cli::spice::{
+    broadband_summary, subckt_name_from_path, write_broadband_subckt, write_spice_subckt,
 };
+use fasterhenry_cli::{
+    broadband_circuit, check_excitation, read_inputs_reporting_with, run_reporting_with,
+    run_with_currents_excitation, solver_for,
+};
+
+/// `--spice-tol` when it is not given.
+const DEFAULT_SPICE_TOLERANCE: f64 = 1e-3;
 
 fn main() -> anyhow::Result<()> {
     let invocation = Invocation::parse();
@@ -27,7 +33,11 @@ fn main() -> anyhow::Result<()> {
         json,
         spice,
         spice_freq,
+        spice_broadband,
+        spice_band,
+        spice_tol,
         currents,
+        excitation,
         solver,
         fasthenry_compat,
     } = invocation.into_args();
@@ -43,12 +53,27 @@ fn main() -> anyhow::Result<()> {
         ("--json", json.as_deref()),
         (zc_mat_role, zc_mat.as_deref()),
         ("--spice", spice.as_deref()),
+        ("--spice-broadband", spice_broadband.as_deref()),
         ("--currents", currents.as_deref()),
     ]
     .into_iter()
     .filter_map(|(role, path)| path.map(|path| Destination { role, path }))
     .collect();
     validate_destinations(&input, &destinations).map_err(|m| anyhow::anyhow!("{m}"))?;
+
+    // The excitation is only what the filament currents are solved for, so
+    // it is nothing without them; its text is parsed before any input is
+    // read, and its port count is checked before opening the currents CSV.
+    let excitation = match (&excitation, &currents) {
+        (Some(spec), Some(_)) => {
+            Some(parse_excitation(spec).map_err(|m| anyhow::anyhow!("--excitation: {m}"))?)
+        }
+        (Some(_), None) => anyhow::bail!(
+            "--excitation needs --currents <OUT_CSV>: it is the excitation the filament currents \
+             are solved for"
+        ),
+        (None, _) => None,
+    };
 
     let options = ParseOptions { fasthenry_compat };
     let (problem, parse_warnings) =
@@ -63,6 +88,7 @@ fn main() -> anyhow::Result<()> {
         None => None,
     };
     let choice = solver.into();
+    let (problem, conductivity) = problem.resolved().map_err(|m| anyhow::anyhow!("{m}"))?;
     // Say so when the run leaves the default dense path: the two
     // paths differ in their approximations, so which one produced
     // the JSON on stdout is worth a line on stderr.
@@ -71,14 +97,39 @@ fn main() -> anyhow::Result<()> {
     {
         eprintln!("solver: iterative (matrix-free precorrected-FFT + GMRES)");
     }
+    // Before the sweep and before any output is opened: a system without a
+    // broadband circuit is an error that leaves nothing half written.
+    let broadband = match (&spice_broadband, &spice_band) {
+        (Some(path), Some(band)) => {
+            let built = broadband_circuit(
+                &problem,
+                choice,
+                (band[0], band[1]),
+                spice_tol.unwrap_or(DEFAULT_SPICE_TOLERANCE),
+            )
+            .map_err(|m| anyhow::anyhow!("--spice-broadband: {m}"))?;
+            eprintln!("spice broadband: {}", broadband_summary(&built));
+            Some((path, built))
+        }
+        _ => None,
+    };
     let (result, warnings, currents_block) = match &currents {
         Some(path) => {
+            if let Some(phasors) = &excitation {
+                check_excitation(phasors, problem.ports.len())
+                    .map_err(|m| anyhow::anyhow!("{m}"))?;
+            }
             let file = std::fs::File::create(path)
                 .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", path.display()))?;
             let mut writer = std::io::BufWriter::new(file);
-            let (result, warnings, block) =
-                run_with_currents(&problem, override_frequencies, choice, &mut writer)
-                    .map_err(|m| anyhow::anyhow!("{m}"))?;
+            let (result, warnings, block) = run_with_currents_excitation(
+                &problem,
+                override_frequencies,
+                choice,
+                excitation.as_deref(),
+                &mut writer,
+            )
+            .map_err(|m| anyhow::anyhow!("{m}"))?;
             (result, warnings, Some(block))
         }
         None => {
@@ -92,14 +143,25 @@ fn main() -> anyhow::Result<()> {
     for warning in &warnings {
         eprintln!("warning: {warning}");
     }
+    // Each block is additive: the result's own keys and `schema_version`
+    // are untouched, and a run with neither serializes the result directly.
     let serialized = match currents_block {
-        // Additive: the result's own keys and `schema_version` are untouched.
         Some(block) => {
             let mut value = serde_json::to_value(&result)?;
             value["currents"] = block;
+            if let Some(report) = &conductivity {
+                value["conductivity"] = serde_json::to_value(report)?;
+            }
             serde_json::to_string_pretty(&value)?
         }
-        None => serde_json::to_string_pretty(&result)?,
+        None => match &conductivity {
+            Some(report) => {
+                let mut value = serde_json::to_value(&result)?;
+                value["conductivity"] = serde_json::to_value(report)?;
+                serde_json::to_string_pretty(&value)?
+            }
+            None => serde_json::to_string_pretty(&result)?,
+        },
     };
 
     match json {
@@ -137,6 +199,10 @@ fn main() -> anyhow::Result<()> {
         };
         let name = subckt_name_from_path(&input);
         std::fs::write(path, write_spice_subckt(&result, index, &name))?;
+    }
+    if let Some((path, built)) = &broadband {
+        let name = subckt_name_from_path(&input);
+        std::fs::write(path, write_broadband_subckt(built, &name))?;
     }
     Ok(())
 }
