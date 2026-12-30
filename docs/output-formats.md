@@ -127,9 +127,12 @@ use `--spice-broadband` below.
 
 A SPICE subcircuit with the same `p<i>`/`n<i>` nodes that is valid from
 `FMIN` to `FMAX` hertz (`0 ≤ FMIN ≤ FMAX`, `FMAX > 0`), for AC sweeps and
-transient runs. It is the dense path's modal reduction written as a circuit;
-nothing is fitted. It does not depend on the sweep's frequencies, and
-`--spice` is unaffected by it.
+transient runs. The band is independent of the sweep's frequencies.
+The export follows `--solver`. The dense solver uses its modal reduction.
+The iterative solver projects the matrix-free system onto a bounded basis
+of loop currents and exports the modes of that projection. With `auto`,
+problems above 10,000 filaments use the iterative solver unless the deck
+truncates coupling (`.couples`), which requires dense assembly.
 
 **Circuit.** Port `i` is its inductor `L<i>`, current-controlled sources for
 the port resistances (`H_i_j`) and for the mode resistances (`Hm_i_k`), and
@@ -139,17 +142,28 @@ the meter `vsense<i>`. Each kept mode `k` is a loop of `Rm<k>` (1 Ω), `Lm<k>`
 whose time constant is zero, or at rounding level, has no `Lm` or `Km`.
 
 **Modes left out** are folded into the port terms at their low-frequency
-current, so DC resistance and low-frequency inductance stay exact and the
-`R` and `L` of the circuit stay positive semidefinite (the argument is in the
-`fasterhenry::solve::broadband` module documentation).
+current, preserving DC resistance and low-frequency inductance to the
+accuracy of the reduction. This operation preserves positive semidefiniteness
+of the resistance and inductance matrices. The iterative solver also checks
+these matrices for passivity in the returned circuit.
 
-**Error.** `--spice-tol` (default `1e-3`; `0` keeps every mode) bounds
-`max |ΔZ_ij| / √(|Z_ii| |Z_jj|)` over the band: the relative error of the
-complex impedance for one port. It is measured on 50 log-spaced points per
-decade and against the direct LU solve on 8 other points per decade. The
-number of modes kept, the band and the largest error are printed on stderr
-and in the netlist header. A tolerance below `1e-9` is met if the error is
-below `1e-9`. A band from 0 Hz is sampled down to `FMAX·1e-12`, plus 0.
+**Error.** `--spice-tol` bounds the largest sampled `|ΔZ_ij| / √(|Z_ii| |Z_jj|)`
+over every port pair, using the reference impedances in the denominator.
+For one port this is the relative error of the complex impedance. The default
+is `1e-3`, with a rounding floor of `1e-9`. Zero requests the floor and
+keeps all modes of the reduction. On the iterative path the total mode
+count is the dimension of the projected basis. Stderr and the netlist
+header report the retained and total modes, band and largest sampled error.
+
+* **Dense.** Modes are selected and checked against the full reduction
+  on 50 log-spaced points per decade and checked against direct LU solves
+  on 8 other points per decade. A band starting at DC is sampled down to
+  `FMAX·1e-12`, plus DC.
+* **Iterative.** The circuit is checked against separate complex GMRES
+  solves at both band edges (including DC when requested) and on a grid
+  of 8 points per decade down to `max(FMIN, FMAX·1e-8)`. Its error is
+  relative to the pFFT system. The approximation of the underlying
+  inductance operator is outside that measurement.
 
 **Limits.**
 
@@ -158,9 +172,12 @@ below `1e-9`. A band from 0 Hz is sampled down to `FMAX·1e-12`, plus 0.
 * The bound is on `|Z|`: where `ωL ≫ R`, the relative error of `R` alone is
   larger. Ask for a tighter tolerance if the loss matters.
 * A transient run is only as good as the band covers the stimulus.
-* Dense path only. With the matrix-free path, or when the reduction is
-  rejected (memory budget or numerical checks), the run stops with an error
-  before writing anything; there is no single-frequency fallback.
+* The iterative basis is limited to 2,000 directions and further constrained
+  by a 2 GiB budget for basis storage and its dense work matrices. The
+  pFFT operator, solves and port impedance samples use additional memory.
+* If a reference solve fails, the reduction is rejected or its sampled
+  error exceeds the tolerance (with the rounding floor), the CLI exits
+  with an error before opening the circuit file.
 * Elements grow as modes × ports, and the system is assembled a second time
   to build the circuit.
 * Linear circuit, no capacitance; ngspice syntax is what is tested.
@@ -333,8 +350,55 @@ in turn, for a one-port deck (`spiral.inp`) and a two-port deck (`twobar.inp`,
 which emits the `K` mutual and the off-diagonal `H` sources), and every `V(p_i)`
 is compared with the JSON `Z_ij(1 GHz)` in both parts to a relative tolerance
 of 1e-6.
-`tools/spice_broadband_check.py` checks the broadband export the same way:
-an AC sweep at every frequency of the JSON sweep for each driven port, with
-all modes and with modes left out; a current-ramp transient against the
-closed form of the modal circuit; and the `--spice` stamp as a negative
-control that must fail the band check.
+`tools/spice_broadband_check.py` drives each port of the broadband circuit
+at every frequency in the JSON sweep. To reproduce the iterative AC check
+from the repository root with ngspice on `PATH`, run
+
+```sh
+cargo build --release -p fasterhenry-cli
+target/release/fasterhenry run fasterhenry-cli/tests/data/twobar.inp \
+  --solver iterative --freq 1e6 1e9 7 --json target/twobar-iterative.json \
+  --spice-broadband target/twobar-iterative.cir --spice-band 1e6 1e9
+python3 tools/spice_broadband_check.py ac target/twobar-iterative.json target/twobar-iterative.cir 1e-3
+```
+
+The 22 frequencies include interior points between qualification samples.
+The Rust round-trip test also compares dense and iterative circuits at DC,
+at the upper edge and at held-out frequencies. CI checks dense exports
+both with all modes and with modes left out, checks a current-ramp
+transient against the modal circuit's closed form and exercises the
+single-frequency stamp as a negative control for the broadband AC check.
+
+### Automatic broadband export at 10,200 filaments
+
+The scale test generates the scaling benchmark's 50-bar copper meander,
+with 2 × 2 filaments per segment and one port across the chain. It invokes
+the CLI with its default solver, exports a circuit for 10 MHz–1 GHz at
+`--spice-tol 1e-4` and writes the impedance at 10, 100 and 1,000 MHz.
+
+On x86-64 Linux (Ryzen AI Max+ 395, rustc 1.100.1, one Rayon worker), one
+release CLI run took **75.12 s** and peaked at **592,600 KiB RSS**. The JSON
+reported 10,200 filaments and 7,650 internal loops. Stderr identified the
+iterative solver, which uses pFFT products for both reduction and reference
+solves. The entire process fit below the 794 MiB a single dense
+`10,200 × 10,200` matrix of doubles would occupy. The circuit retained
+one of three projected modes. Its largest sampled error was **2.550e-5**,
+also the largest error measured by ngspice at the three sweep frequencies.
+
+Run the scale test separately from the ordinary test suite with
+
+```sh
+RAYON_NUM_THREADS=1 cargo test --release -p fasterhenry-cli --test cli \
+  auto_exports_a_broadband_meander_above_the_dense_limit -- --ignored --nocapture
+```
+
+The test prints the directory containing the input, sweep and netlist.
+With `fixture` set to that directory, repeat the export and measure the
+CLI process on Linux with GNU time
+
+```sh
+RAYON_NUM_THREADS=1 /usr/bin/time -v target/release/fasterhenry run "$fixture/meander.json" \
+  --json "$fixture/sweep.json" --spice-broadband "$fixture/band.cir" \
+  --spice-band 1e7 1e9 --spice-tol 1e-4
+python3 tools/spice_broadband_check.py ac "$fixture/sweep.json" "$fixture/band.cir" 1e-4
+```

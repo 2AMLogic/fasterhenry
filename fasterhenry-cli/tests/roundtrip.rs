@@ -933,6 +933,29 @@ fn forcing_the_iterative_path_reproduces_the_dense_sweep() {
     assert_ne!(a, b, "the iterative path is not the dense one bit for bit");
 }
 
+#[test]
+fn iterative_and_dense_broadband_circuits_agree_between_qualification_samples() {
+    use fasterhenry_cli::broadband_circuit;
+
+    let problem = read_inputs(&fixture("twobar.inp")).unwrap();
+    let tolerance = 1e-3;
+    let build = |choice| broadband_circuit(&problem, choice, (0.0, 1e9), tolerance).unwrap();
+    let dense = build(SolverChoice::Dense);
+    let iterative = build(SolverChoice::Iterative);
+    // Both band edges and interior frequencies off the qualification grids.
+    for hz in [0.0, 2.37e5, 1.73e6, 4.19e7, 3.81e8, 1e9] {
+        let reference = dense.circuit.impedance(hz);
+        let actual = iterative.circuit.impedance(hz);
+        for j in 0..problem.ports.len() {
+            for i in 0..problem.ports.len() {
+                let scale = (reference[(i, i)].norm() * reference[(j, j)].norm()).sqrt();
+                let error = (actual[(i, j)] - reference[(i, j)]).norm() / scale;
+                assert!(error <= tolerance, "Z[{i},{j}] at {hz:e} Hz: {error:e}");
+            }
+        }
+    }
+}
+
 /// Coupling truncation is a dense-path feature: `auto` keeps such a deck
 /// dense whatever its size, and asking for the iterative path is an error
 /// rather than a silently different physical approximation.

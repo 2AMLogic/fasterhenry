@@ -106,9 +106,8 @@ pub struct RunArgs {
     /// The frequency for `--spice`, in hertz; default: the last one.
     #[arg(long, value_name = "HZ")]
     pub spice_freq: Option<f64>,
-    /// Write a broadband SPICE subcircuit from the modal reduction, valid
-    /// over `--spice-band` within `--spice-tol`. Dense solver only; limits
-    /// are in `docs/output-formats.md`.
+    /// Write a broadband SPICE subcircuit over `--spice-band` using the
+    /// selected solver. See `docs/output-formats.md` for limits.
     #[arg(long, value_name = "OUT_CIR", requires = "spice_band")]
     pub spice_broadband: Option<PathBuf>,
     /// The band of `--spice-broadband`: lower and upper edge, hertz.
@@ -119,8 +118,8 @@ pub struct RunArgs {
         requires = "spice_broadband"
     )]
     pub spice_band: Option<Vec<f64>>,
-    /// The largest relative impedance error `--spice-broadband` may make
-    /// over its band; 0 keeps every mode. Default: 1e-3.
+    /// Maximum sampled relative impedance error for `--spice-broadband` (default 1e-3).
+    /// Zero keeps all modes of the reduction and requests the 1e-9 error floor.
     #[arg(long, value_name = "REL", requires = "spice_broadband")]
     pub spice_tol: Option<f64>,
     /// Write the filament currents as CSV (one row per filament per
