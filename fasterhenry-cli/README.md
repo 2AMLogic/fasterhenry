@@ -57,13 +57,13 @@ Options:
           The frequency for `--spice`, in hertz; default: the last one
 
       --spice-broadband <OUT_CIR>
-          Write a broadband SPICE subcircuit from the modal reduction, valid over `--spice-band` within `--spice-tol`. Dense solver only; limits are in `docs/output-formats.md`
+          Write a broadband SPICE subcircuit over `--spice-band` using the selected solver. See `docs/output-formats.md` for limits
 
       --spice-band <FMIN_HZ> <FMAX_HZ>
           The band of `--spice-broadband`: lower and upper edge, hertz
 
       --spice-tol <REL>
-          The largest relative impedance error `--spice-broadband` may make over its band; 0 keeps every mode. Default: 1e-3
+          Maximum sampled relative impedance error for `--spice-broadband` (default 1e-3). Zero keeps all modes of the reduction and requests the 1e-9 error floor
 
       --currents <OUT_CSV>
           Write the filament currents as CSV (one row per filament per frequency, streamed) for 1 A into port 1 with the other ports open, or for the port currents `--excitation` gives, and add a `currents` block (power balance, per-segment sums, per-conductor peak current density) to the JSON result. Columns, units and the power convention are in `docs/output-formats.md`
@@ -240,10 +240,11 @@ Three further outputs are optional:
   frequency (default: the last): coupled inductors for `L`, current-
   controlled sources for `R`.
 - `--spice-broadband out.cir --spice-band FMIN FMAX [--spice-tol REL]` — a
-  subcircuit valid over a band, for AC sweeps and transient runs, from the
-  dense path's modal reduction. The relative impedance error over the band
-  is at most `REL` (default `1e-3`; `0` keeps every mode). Dense solver
-  only, and an error rather than a fallback when there is no reduction.
+  subcircuit for AC sweeps and transient runs. Both solvers check its
+  relative impedance error at samples across the band (default tolerance
+  `1e-3`, rounding floor `1e-9`). Above 10,000 filaments the default
+  solver builds and checks the circuit with matrix-free solves unless
+  coupling truncation requires dense assembly.
 - `--currents out.csv` — the per-filament currents the solve already
   determines, for 1 A into port 1 with every other port open, at every
   frequency of the sweep: a streamed CSV with one row per filament per

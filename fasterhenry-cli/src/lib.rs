@@ -285,30 +285,25 @@ pub fn assemble_system(problem: &Problem, choice: SolverChoice) -> Result<Assemb
 }
 
 /// The broadband modal circuit of `problem` over `band_hz` within
-/// `tolerance` ([`MeshSystem::broadband_circuit`]), for
-/// `--spice-broadband`. Assembles its own system.
+/// `tolerance`, for `--spice-broadband`. Assembles its own system on
+/// the selected solve path.
 ///
 /// # Errors
 ///
-/// A message: the problem does not assemble, it takes the matrix-free path
-/// (which has no modal reduction), or the circuit cannot be built.
+/// Returns the assembly or reduction error if the circuit cannot be built
+/// and qualified over the requested band.
 pub fn broadband_circuit(
     problem: &Problem,
     choice: SolverChoice,
     band_hz: (f64, f64),
     tolerance: f64,
 ) -> Result<BroadbandCircuit, String> {
-    let no_matrix_free = "the matrix-free (iterative) solve path has no modal reduction; use the \
-                          dense path (--solver dense) if the problem is small enough for it";
-    if solver_for(problem, choice)? == Solver::Iterative {
-        return Err(no_matrix_free.to_string());
-    }
+    let (fmin, fmax) = band_hz;
     match assemble_system(problem, choice)? {
-        AssembledSystem::Dense(system) => system
-            .broadband_circuit(band_hz.0, band_hz.1, tolerance)
-            .map_err(|error| error.to_string()),
-        AssembledSystem::Iterative(_) => Err(no_matrix_free.to_string()),
+        AssembledSystem::Dense(system) => system.broadband_circuit(fmin, fmax, tolerance),
+        AssembledSystem::Iterative(system) => system.broadband_circuit(fmin, fmax, tolerance),
     }
+    .map_err(|error| error.to_string())
 }
 
 /// The frequency list, assembled system and truncation warnings that every

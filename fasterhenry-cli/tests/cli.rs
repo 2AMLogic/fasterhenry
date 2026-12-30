@@ -1378,8 +1378,10 @@ fn a_broadband_export_leaves_the_single_frequency_one_unchanged() {
     let directory = scratch("spice-broadband");
     let input = fixture("spiral.inp");
     let input = input.to_str().unwrap();
-    let run = |extra: &[&str]| {
-        let mut args = vec!["run", input, "--json", "out.json", "--spice", "one.cir"];
+    let run = |solver, extra: &[&str]| {
+        let mut args = vec![
+            "run", input, "--solver", solver, "--json", "out.json", "--spice", "one.cir",
+        ];
         args.extend_from_slice(extra);
         let output = fasterhenry(&directory, &args);
         assert!(output.status.success(), "{}", stderr(&output));
@@ -1388,16 +1390,30 @@ fn a_broadband_export_leaves_the_single_frequency_one_unchanged() {
             stderr(&output),
         )
     };
-    let (alone, _) = run(&[]);
-    let (beside, report) = run(&["--spice-broadband", "band.cir", "--spice-band", "0", "1e9"]);
-    assert_eq!(alone, beside);
-    let netlist = std::fs::read_to_string(directory.join("band.cir")).unwrap();
-    for text in [&report, &netlist] {
-        assert!(text.contains(" of 40 modes; band 0e0 to 1e9 Hz; largest relative error "));
-        assert!(text.contains("(requested 1e-3)"));
+    for solver in ["auto", "iterative"] {
+        let (alone, _) = run(solver, &[]);
+        let (beside, report) = run(
+            solver,
+            &["--spice-broadband", "band.cir", "--spice-band", "0", "1e9"],
+        );
+        assert_eq!(alone, beside);
+        let netlist = std::fs::read_to_string(directory.join("band.cir")).unwrap();
+        let summary = report
+            .lines()
+            .find_map(|line| line.strip_prefix("spice broadband: "))
+            .unwrap();
+        assert!(summary.starts_with("kept "));
+        assert!(summary.contains(" modes; band 0e0 to 1e9 Hz; largest relative error "));
+        assert!(summary.ends_with("(requested 1e-3)"));
+        assert!(netlist
+            .lines()
+            .any(|line| line.strip_prefix("* ") == Some(summary)));
+        if solver == "auto" {
+            assert!(summary.contains(" of 40 modes;"));
+        }
+        assert!(netlist.contains("\n.subckt spiral p1 n1\n"), "{netlist}");
+        assert!(netlist.ends_with(".ends spiral\n"), "{netlist}");
     }
-    assert!(netlist.contains("\n.subckt spiral p1 n1\n"), "{netlist}");
-    assert!(netlist.ends_with(".ends spiral\n"), "{netlist}");
 }
 
 #[test]
@@ -1406,15 +1422,27 @@ fn a_broadband_export_that_cannot_be_built_is_an_error_and_writes_nothing() {
     let input = fixture("spiral.inp");
     let input = input.to_str().unwrap();
     let base = ["run", input, "--json", "out.json"];
-    let band = ["--spice-broadband", "band.cir", "--spice-band", "0", "1e9"];
+    // Stress the iterative reduction across a band wider than its shift
+    // grid. It misses this tight (but valid) tolerance.
+    let band = [
+        "--spice-broadband",
+        "band.cir",
+        "--spice-band",
+        "1e6",
+        "1e17",
+    ];
     for (extra, needle) in [
-        (&["--solver", "iterative"][..], "has no modal reduction"),
+        (
+            &["--solver", "iterative", "--spice-tol", "1e-9"][..],
+            "not the requested 1e-9",
+        ),
         (&["--spice-tol=-1"][..], "invalid tolerance"),
     ] {
         let args: Vec<&str> = base.iter().chain(&band).chain(extra).copied().collect();
-        let output = fasterhenry(&directory, &args);
-        assert!(!output.status.success());
-        assert!(stderr(&output).contains(needle), "{}", stderr(&output));
+        assert_refused(
+            &fasterhenry(&directory, &args),
+            &["--spice-broadband", needle],
+        );
     }
     // The new output is a destination like the others.
     let (_, before) = deck_in(&directory, "deck.inp");
@@ -1438,6 +1466,52 @@ fn a_broadband_export_that_cannot_be_built_is_an_error_and_writes_nothing() {
     }
     assert!(!directory.join("out.json").exists());
     assert!(!directory.join("band.cir").exists());
+}
+
+// Generate the same square meander used to benchmark the solver crossover.
+#[path = "../../fasterhenry/benches/support.rs"]
+#[allow(dead_code)]
+mod scaling_fixture;
+
+#[test]
+#[ignore = "large broadband export; see docs/output-formats.md for the release-mode command"]
+fn auto_exports_a_broadband_meander_above_the_dense_limit() {
+    let (geometry, port) = scaling_fixture::meander(50);
+    let problem = serde_json::json!({
+        "geometry": geometry,
+        "ports": [port],
+        "discretization": fasterhenry::Discretization::uniform(
+            scaling_fixture::SUBDIVISION_NW, scaling_fixture::SUBDIVISION_NH
+        ),
+        "frequencies_hz": [1e7, 1e8, 1e9],
+    });
+    let directory = scratch("broadband-meander");
+    std::fs::write(directory.join("meander.json"), problem.to_string()).unwrap();
+    let output = fasterhenry(
+        &directory,
+        &[
+            "run",
+            "meander.json",
+            "--json",
+            "sweep.json",
+            "--spice-broadband",
+            "band.cir",
+            "--spice-band",
+            "1e7",
+            "1e9",
+            "--spice-tol",
+            "1e-4",
+        ],
+    );
+    let report = stderr(&output);
+    assert!(output.status.success(), "{report}");
+    let sweep: fasterhenry::SweepResult =
+        serde_json::from_slice(&std::fs::read(directory.join("sweep.json")).unwrap()).unwrap();
+    assert_eq!(sweep.provenance.counts.filaments, 10_200);
+    assert!(report.contains("solver: iterative"), "{report}");
+    let circuit = std::fs::read_to_string(directory.join("band.cir")).unwrap();
+    assert!(circuit.ends_with(".ends meander\n"));
+    eprintln!("Fixture: {}\n{report}", directory.display());
 }
 
 /// Three parallel bars, one port each: the smallest problem whose
