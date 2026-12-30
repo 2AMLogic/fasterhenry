@@ -20,13 +20,13 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
 use fasterhenry::pfft::{PfftOperator, PfftParams, PfftWorkspace};
-use fasterhenry::{Discretization, Filament, IterativeParams, IterativeSystem};
+use fasterhenry::{discretize, Filament};
 use num_complex::Complex64;
 
 #[path = "support.rs"]
 #[allow(dead_code)]
 mod support;
-use support::{cloud, meander};
+use support::{cloud, meander, SUBDIVISION_NH, SUBDIVISION_NW};
 
 /// Allocations of at least this many bytes count as large: well under any
 /// grid or FFT buffer of these workloads, well over their branch vectors'
@@ -75,13 +75,16 @@ fn list(variable: &str, default: &str) -> Vec<usize> {
         .collect()
 }
 
+/// The filaments an assembly of the meander would hold, without the rest of
+/// the solver.
 fn meander_filaments(bars: usize) -> Vec<Filament> {
-    let (geometry, port) = meander(bars);
-    let params = IterativeParams::default();
-    IterativeSystem::assemble(&geometry, &[port], &Discretization::uniform(2, 2), &params)
-        .expect("assembles")
-        .filaments()
-        .to_vec()
+    let (geometry, _) = meander(bars);
+    geometry
+        .segments()
+        .flat_map(|segment| {
+            discretize(&segment, SUBDIVISION_NW, SUBDIVISION_NH).expect("discretizes")
+        })
+        .collect()
 }
 
 /// Seconds of one run of `f`, and its large allocations and their bytes.
