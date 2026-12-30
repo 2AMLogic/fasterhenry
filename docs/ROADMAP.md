@@ -115,12 +115,12 @@ done-when.
   unless a shared material format ships (#340). First: which readable
   publication carries each value, with its units and reference temperature?
 - **Per-thread speed of the iterative path.** FastHenry's multipole was
-  ahead per thread at 20 000 filaments (`benchmarks.md`, "Speed"). The scaling
-  table (2026-12-29) shows the iterative path much faster than before, but
-  the stage profile (`benchmarks.md`, "Where the iterative path spends its
-  time") is from 2026-12-26 and predates #559, #566 and #565, so the current
-  largest stage is not known. The next step is to re-run it (#573) before
-  choosing what to optimize.
+  ahead per thread at 20 000 filaments (`benchmarks.md`, "Speed"). The stage
+  profile of 2026-12-29 (`benchmarks.md`, "Where the iterative path spends its
+  time") has near-field precorrection as the largest stage on one thread
+  (48–53 % of a one-frequency solve, 9 800 to 29 928 filaments) and FFT
+  convolution on 16 (37–40 %). The next step is to cut the precorrection cost;
+  on many threads or long sweeps, FFT convolution comes first.
 
 ## Blocked and waiting
 
