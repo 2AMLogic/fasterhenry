@@ -16,7 +16,7 @@ it is waiting on, see the "Blocked and waiting" table in
 direction behind this queue, and it is where operator-owned items are explained.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-29T13:51:00Z (snapshot; compare against live labels)_
+_Generated: 2026-12-30T03:57:03Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -76,6 +76,7 @@ _None._
 - **#564**: Remove ten unimported WASI handlers from the Workbench worker *(hermit)*
 - **#567**: Use one substitution map for static site fragments *(hermit)*
 - **#570**: Share one Markdown pipe-table reader across the static site *(hermit)*
+- **#581**: Remove redundant solver assembly from the pFFT product benchmark *(hermit)*
 
 ## Epics
 
@@ -94,6 +95,6 @@ _None._
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 0 |
-| Architect / Hermit proposals | 3 |
+| Architect / Hermit proposals | 4 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->
