@@ -2,6 +2,10 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-31
+
+- **PR #227**: chore(loom): resync installed Loom to v0.19.1236
+
 ### 2026-10-26
 
 - **PR #225**: chore(loom): resync installed Loom to v0.19.1227
