@@ -1303,7 +1303,7 @@ fn an_invalid_conductivity_model_is_a_named_error() {
     });
     for (width, material, named) in [
         (30e-9, "cu", "mean free path"),
-        (68e-9, "al", "unknown variant `al`"),
+        (68e-9, "au", "unknown variant `au`"),
     ] {
         document["geometry"]["segments"][0]["width"] = serde_json::json!(width);
         document["conductivity"]["segments"][0]["material"] = serde_json::json!(material);
@@ -1317,6 +1317,143 @@ fn an_invalid_conductivity_model_is_a_named_error() {
         );
         assert!(stderr(&output).contains(named), "{}", stderr(&output));
         assert!(output.stdout.is_empty(), "no result on a refused run");
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// A two-segment line — 10 µm each, 68 nm × 45 nm — whose segments are
+/// assigned `materials` in order, run at 400 K from a 300 K reference. The σ
+/// and α of each segment are arbitrary inputs, not any metal's values: the
+/// model holds no coefficient, and no parameter at all for aluminum or
+/// tungsten.
+fn two_metal_document(materials: [&str; 2], size_effects: bool) -> serde_json::Value {
+    serde_json::json!({
+        "geometry": {
+            "nodes": [
+                { "x": 0.0, "y": 0.0, "z": 0.0 },
+                { "x": 1e-5, "y": 0.0, "z": 0.0 },
+                { "x": 2e-5, "y": 0.0, "z": 0.0 }
+            ],
+            "segments": [
+                { "a": 0, "b": 1, "width": 68e-9, "height": 45e-9, "sigma": 3.0e7 },
+                { "a": 1, "b": 2, "width": 68e-9, "height": 45e-9, "sigma": 2.0e7 }
+            ]
+        },
+        "ports": [{ "positive": 0, "negative": 2 }],
+        "discretization": { "uniform": { "nw": 3, "nh": 2 } },
+        "frequencies_hz": [0.0, 1e9],
+        "conductivity": {
+            "temperature_k": 400.0,
+            "reference_temperature_k": 300.0,
+            "size_effects": size_effects,
+            "segments": [
+                { "material": materials[0], "alpha_per_k": 0.004 },
+                { "material": materials[1], "alpha_per_k": 0.005 }
+            ]
+        }
+    })
+}
+
+/// Issue #477: aluminum and tungsten are declarable. The temperature rule
+/// reads only a segment's σ and the user's α, so a document naming them
+/// solves, and each segment's echo names its own metal beside
+/// `σeff = σ / (1 + α (T − Tref))`. Naming a sourced metal in their place
+/// changes that one echoed field and not a digit else, of the report or of
+/// the result.
+#[test]
+fn aluminum_and_tungsten_solve_with_the_temperature_rule() {
+    let directory = scratch("conductivity-al-w");
+    let solve = |document: &serde_json::Value| {
+        let path = directory.join("line.json");
+        std::fs::write(&path, document.to_string()).unwrap();
+        let output = fasterhenry(&directory, &["run", path.to_str().unwrap()]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let mut result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        result["provenance"]["timing"] = serde_json::Value::Null;
+        result
+    };
+
+    let modeled = solve(&two_metal_document(["al", "w"], false));
+    let echo = modeled["conductivity"]["segments"].as_array().unwrap();
+    assert_eq!(echo.len(), 2);
+    for (entry, (metal, sigma, alpha)) in
+        echo.iter().zip([("al", 3.0e7, 0.004), ("w", 2.0e7, 0.005)])
+    {
+        assert_eq!(entry["material"], metal);
+        assert_eq!(entry["model"], "bulk");
+        assert_eq!(entry["reference_sigma_s_per_m"], sigma);
+        assert_eq!(entry["alpha_per_k"], alpha);
+        assert!(
+            entry.get("mean_free_path_m").is_none(),
+            "no scattering input was applied to `{metal}`"
+        );
+        let expected: f64 = sigma / (1.0 + alpha * (400.0 - 300.0));
+        let effective = entry["effective_sigma_s_per_m"].as_f64().unwrap();
+        assert!(
+            ((effective - expected) / expected).abs() < 1e-12,
+            "{metal}: {effective:e} vs {expected:e}"
+        );
+    }
+
+    for sourced in ["cu", "ru", "co"] {
+        let mut expected = modeled.clone();
+        for entry in expected["conductivity"]["segments"].as_array_mut().unwrap() {
+            entry["material"] = serde_json::json!(sourced);
+        }
+        assert_eq!(
+            solve(&two_metal_document([sourced, sourced], false)),
+            expected,
+            "`{sourced}` in place of `al` and `w` changes only the echoed name"
+        );
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// Issue #477: no mean free path or scattering parameter has been read from
+/// a publication for aluminum or tungsten, so `size_effects` on such a
+/// segment is a refusal naming the metal and what is missing — a nonzero
+/// exit, nothing on stdout and no output file — never a solve with another
+/// metal's parameters. The copper segment beside it would have modeled.
+#[test]
+fn a_size_effect_without_sourced_parameters_is_a_named_error() {
+    let directory = scratch("conductivity-unsourced");
+    for (materials, segment, metal) in [(["al", "cu"], 0, "aluminum"), (["cu", "w"], 1, "tungsten")]
+    {
+        let path = directory.join("line.json");
+        std::fs::write(&path, two_metal_document(materials, true).to_string()).unwrap();
+        let output = fasterhenry(
+            &directory,
+            &[
+                "run",
+                path.to_str().unwrap(),
+                "--json",
+                "out.json",
+                "--currents",
+                "i.csv",
+            ],
+        );
+        assert!(
+            !output.status.success(),
+            "must exit nonzero: {}",
+            stderr(&output)
+        );
+        let message = stderr(&output);
+        for named in [
+            format!("segment {segment}"),
+            metal.to_owned(),
+            "size_effects".to_owned(),
+            "mean free path".to_owned(),
+            "scattering parameters".to_owned(),
+        ] {
+            assert!(message.contains(&named), "`{named}` is not in: {message}");
+        }
+        assert!(output.stdout.is_empty(), "no result on a refused run");
+        for written in ["out.json", "i.csv"] {
+            assert!(
+                !directory.join(written).exists(),
+                "`{written}` was written by a refused run"
+            );
+        }
     }
     std::fs::remove_dir_all(&directory).unwrap();
 }

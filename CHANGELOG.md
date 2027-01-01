@@ -65,7 +65,24 @@ enforces this over every published document.
   read unchanged. [The input guide](https://github.com/2AMLogic/fasterhenry/blob/main/docs/input-format.md#ties)
   documents the key.
 
+- The conductivity model of a JSON problem accepts aluminum and tungsten:
+  a segment's `material` may be `al` or `w` (issue #477). Neither carries a
+  mean free path or scattering parameters, because no publication with them
+  has been read, so they follow the temperature rule alone —
+  `σ / (1 + α (T − Tref))` with the user's `alpha_per_k` — and the result's
+  `conductivity` object echoes the metal that was declared. `size_effects`
+  on a segment assigned either is an error naming the metal and the missing
+  data, before any solve. Results for `cu`, `ru` and `co` are unchanged.
+  [The input guide](https://github.com/2AMLogic/fasterhenry/blob/main/docs/input-format.md#conductivity)
+  documents the assignment.
+
 ### Changed
+
+- **Rust API break** for `fasterhenry_cli::materials::Material`. It gains
+  the variants `Al` and `W`, so an exhaustive `match` needs them, and
+  `Material::mean_free_path_m` and
+  `Material::published_bulk_resistivity_ohm_m` return `Option<f64>`:
+  `None` for those two metals (issue #477).
 
 - The iterative path's AC impedance and current extraction use that paired
   product instead of two real ones, so each GMRES iteration is cheaper

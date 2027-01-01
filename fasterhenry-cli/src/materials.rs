@@ -15,7 +15,13 @@
 //!
 //! The segment's own σ in S/m is the bulk reference; the material only
 //! selects the scattering parameters. Every parameter below was read from the
-//! cited publication:
+//! cited publication. Aluminum and tungsten carry none: no publication with
+//! their mean free path or scattering parameters has been read, so they can
+//! be assigned for the temperature rule — which needs only the segment's σ
+//! and the user's α — and a run that asks for their size effect is refused
+//! rather than solved with another metal's parameters.
+//!
+//! The sources:
 //!
 //! * J. S. Chawla, F. Gstrein, K. P. O'Brien, J. S. Clarke and D. Gall,
 //!   "Electron scattering at surfaces and grain boundaries in Cu thin films
@@ -70,12 +76,14 @@ pub struct Conductivity {
     pub segments: Vec<Option<Assignment>>,
 }
 
-/// One segment's assignment: which sourced scattering parameters apply, and
-/// how its resistivity follows temperature.
+/// One segment's assignment: its metal, which selects the sourced scattering
+/// parameters when there are any, and how its resistivity follows
+/// temperature.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assignment {
-    /// The metal, which selects the scattering parameters.
+    /// The metal. It selects the scattering parameters of a size effect and
+    /// is echoed with the result; the temperature rule does not read it.
     pub material: Material,
     /// The volume-resistivity coefficient α in K⁻¹ of the segment's metal:
     /// `ρ(T) = ρ(Tref) · [1 + α (T − Tref)]`. Required whenever the run
@@ -84,8 +92,13 @@ pub struct Assignment {
     pub alpha_per_k: Option<f64>,
 }
 
-/// A metal whose scattering parameters come from a read publication. The
-/// JSON spelling is the lower-case name: `cu`, `ru`, `co`.
+/// The metal of an assigned segment. The JSON spelling is the lower-case
+/// symbol: `cu`, `ru`, `co`, `al`, `w`.
+///
+/// Copper, ruthenium and cobalt carry scattering parameters read from a
+/// publication. Aluminum and tungsten carry none, so they follow the
+/// temperature rule only: [`mean_free_path_m`](Self::mean_free_path_m) is
+/// `None` for them, and a model with size effects refuses their segments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Material {
@@ -98,6 +111,12 @@ pub enum Material {
     /// Cobalt. With size effects, a wide (0001) film after the diffuse
     /// Fuchs–Sondheimer expression.
     Co,
+    /// Aluminum. Temperature only: no sourced scattering parameters, so no
+    /// size effect.
+    Al,
+    /// Tungsten. Temperature only: no sourced scattering parameters, so no
+    /// size effect.
+    W,
 }
 
 /// The surface specularity p of [`Material::Cu`] in Chawla et al. (2011):
@@ -224,28 +243,43 @@ pub struct ConductivityReport {
 }
 
 impl Material {
-    /// The bulk electron mean free path at room temperature, in metres.
-    pub fn mean_free_path_m(self) -> f64 {
+    /// The bulk electron mean free path at room temperature, in metres:
+    /// `None` for a metal whose scattering parameters have not been read from
+    /// a publication.
+    pub fn mean_free_path_m(self) -> Option<f64> {
         match self {
-            Self::Cu => 39e-9,
-            Self::Ru => 6.7e-9,
-            Self::Co => 19.5e-9,
+            Self::Cu => Some(39e-9),
+            Self::Ru => Some(6.7e-9),
+            Self::Co => Some(19.5e-9),
+            Self::Al | Self::W => None,
         }
     }
 
     /// The bulk resistivity at room temperature in Ω·m, as published for the
     /// material the parameters were measured on: 1.71 µΩ·cm for Cu (Chawla
     /// et al., §4.3) and 7.6 (Ru) and 5.6 (Co) µΩ·cm for the basal plane
-    /// (Milosevic et al.).
+    /// (Milosevic et al.). `None` for a metal with no sourced parameters.
     ///
     /// A reference for documentation and fixtures only. The solve never
     /// reads it: a segment's own σ is its bulk reference, even when it names
     /// a material.
-    pub fn published_bulk_resistivity_ohm_m(self) -> f64 {
+    pub fn published_bulk_resistivity_ohm_m(self) -> Option<f64> {
         match self {
-            Self::Cu => 1.71e-8,
-            Self::Ru => 7.6e-8,
-            Self::Co => 5.6e-8,
+            Self::Cu => Some(1.71e-8),
+            Self::Ru => Some(7.6e-8),
+            Self::Co => Some(5.6e-8),
+            Self::Al | Self::W => None,
+        }
+    }
+
+    /// The metal's name, for messages.
+    fn metal(self) -> &'static str {
+        match self {
+            Self::Cu => "copper",
+            Self::Ru => "ruthenium",
+            Self::Co => "cobalt",
+            Self::Al => "aluminum",
+            Self::W => "tungsten",
         }
     }
 }
@@ -259,7 +293,8 @@ impl Material {
 /// through the same function, so a caller that echoes this reports what was
 /// solved. Rejects the model the solve would reject: a nonphysical
 /// temperature, a temperature change without a coefficient, a mismatched
-/// assignment count, a copper wire outside its expression's domain, or a
+/// assignment count, a size effect for a metal without sourced scattering
+/// parameters, a copper wire outside its expression's domain, or a
 /// nonpositive effective resistivity.
 pub fn effective_conductivity(problem: &Problem) -> Result<Option<ConductivityReport>, String> {
     effective_geometry(problem).map(|(_, report)| report)
@@ -399,9 +434,18 @@ fn resolve_segment(
         1.0 + alpha.unwrap_or(0.0) * (model.temperature_k - model.reference_temperature_k);
 
     let lambda = material.mean_free_path_m();
-    let (size_model, size_ratio, scattering) = match (model.size_effects, material) {
+    let (size_model, size_ratio, scattering) = match (model.size_effects, lambda) {
         (false, _) => (SizeModel::Bulk, 1.0, None),
-        (true, Material::Cu) => {
+        // Refused, never solved with another metal's parameters.
+        (true, None) => {
+            return Err(format!(
+                "{name}: size_effects needs an electron mean free path and scattering \
+                 parameters, and none has been read from a publication for {}; with \
+                 size_effects off its sigma is still scaled with temperature",
+                material.metal()
+            ));
+        }
+        (true, Some(lambda)) if material == Material::Cu => {
             // Chawla et al., section 3: Eq. (5) is "valid when ... both the
             // wire width w and height d are larger than lambda".
             if segment.width <= lambda || segment.height <= lambda {
@@ -426,16 +470,18 @@ fn resolve_segment(
                 SizeModel::ChawlaEq6Wire,
                 ratio,
                 Some(Scattering {
+                    mean_free_path_m: lambda,
                     specularity: COPPER_SPECULARITY,
                     grain_reflection: Some(COPPER_GRAIN_REFLECTION),
                     grain_size_m: Some(COPPER_GRAIN_SIZE_M),
                 }),
             )
         }
-        (true, _) => (
+        (true, Some(lambda)) => (
             SizeModel::DiffuseFilm,
             1.0 / film_conductivity_ratio(segment.height / lambda),
             Some(Scattering {
+                mean_free_path_m: lambda,
                 specularity: FILM_SPECULARITY,
                 grain_reflection: None,
                 grain_size_m: None,
@@ -476,7 +522,7 @@ fn resolve_segment(
         alpha_per_k: alpha,
         width_m: segment.width,
         height_m: segment.height,
-        mean_free_path_m: scattering.as_ref().map(|_| lambda),
+        mean_free_path_m: scattering.as_ref().map(|applied| applied.mean_free_path_m),
         specularity: scattering.as_ref().map(|applied| applied.specularity),
         grain_reflection: scattering
             .as_ref()
@@ -493,6 +539,7 @@ fn resolve_segment(
 
 /// The scattering inputs a size-effect expression applied to a segment.
 struct Scattering {
+    mean_free_path_m: f64,
     specularity: f64,
     grain_reflection: Option<f64>,
     grain_size_m: Option<f64>,
@@ -690,7 +737,7 @@ mod tests {
             wire_resistivity_ratio(
                 width_m,
                 height_m,
-                Material::Cu.mean_free_path_m(),
+                Material::Cu.mean_free_path_m().unwrap(),
                 COPPER_SPECULARITY,
                 COPPER_GRAIN_REFLECTION,
                 grain_size_m,
@@ -1004,7 +1051,7 @@ mod tests {
     /// height d are larger than λ".
     #[test]
     fn copper_dimensions_at_or_below_the_mean_free_path_are_rejected() {
-        let lambda = Material::Cu.mean_free_path_m();
+        let lambda = Material::Cu.mean_free_path_m().unwrap();
         for (width, height) in [
             (lambda, 45.0 * NM),
             (68.0 * NM, lambda),
@@ -1047,19 +1094,175 @@ mod tests {
         ] {
             assert_eq!(serde_json::from_str::<Material>(text).unwrap(), material);
             assert_eq!(serde_json::to_string(&material).unwrap(), text);
-            assert!(material.mean_free_path_m() > 0.0);
-            assert!(material.published_bulk_resistivity_ohm_m() > 0.0);
+            assert!(material.mean_free_path_m().unwrap() > 0.0);
+            assert!(material.published_bulk_resistivity_ohm_m().unwrap() > 0.0);
         }
-        assert!(serde_json::from_str::<Material>("\"al\"")
+        // Gold is not a metal of the model: still an error naming it.
+        assert!(serde_json::from_str::<Material>("\"au\"")
             .unwrap_err()
             .to_string()
-            .starts_with("unknown variant `al`, expected one of `cu`, `ru`, `co`"));
-        assert!(relative_error(Material::Cu.mean_free_path_m(), 39.0 * NM) < 1e-15);
-        assert!(relative_error(Material::Ru.mean_free_path_m(), 6.7 * NM) < 1e-15);
-        assert!(relative_error(Material::Co.mean_free_path_m(), 19.5 * NM) < 1e-15);
-        assert_eq!(Material::Cu.published_bulk_resistivity_ohm_m(), 1.71e-8);
-        assert_eq!(Material::Ru.published_bulk_resistivity_ohm_m(), 7.6e-8);
-        assert_eq!(Material::Co.published_bulk_resistivity_ohm_m(), 5.6e-8);
+            .starts_with("unknown variant `au`, expected one of `cu`, `ru`, `co`, `al`, `w`"));
+        assert!(relative_error(Material::Cu.mean_free_path_m().unwrap(), 39.0 * NM) < 1e-15);
+        assert!(relative_error(Material::Ru.mean_free_path_m().unwrap(), 6.7 * NM) < 1e-15);
+        assert!(relative_error(Material::Co.mean_free_path_m().unwrap(), 19.5 * NM) < 1e-15);
+        assert_eq!(
+            Material::Cu.published_bulk_resistivity_ohm_m(),
+            Some(1.71e-8)
+        );
+        assert_eq!(
+            Material::Ru.published_bulk_resistivity_ohm_m(),
+            Some(7.6e-8)
+        );
+        assert_eq!(
+            Material::Co.published_bulk_resistivity_ohm_m(),
+            Some(5.6e-8)
+        );
+    }
+
+    /// Aluminum and tungsten are declarable and carry no constant: nothing
+    /// was read from a publication for either, so there is nothing to return.
+    #[test]
+    fn aluminum_and_tungsten_are_spelled_and_carry_no_parameters() {
+        for (text, material) in [("\"al\"", Material::Al), ("\"w\"", Material::W)] {
+            assert_eq!(serde_json::from_str::<Material>(text).unwrap(), material);
+            assert_eq!(serde_json::to_string(&material).unwrap(), text);
+            assert_eq!(material.mean_free_path_m(), None);
+            assert_eq!(material.published_bulk_resistivity_ohm_m(), None);
+        }
+    }
+
+    /// Issue #477: the temperature rule needs only the segment's σ and the
+    /// user's α, so it holds for a metal with no sourced parameters —
+    /// `σeff = σ / (1 + α (T − Tref))` — and the echo names that metal. The
+    /// σ and α here are arbitrary inputs, not either metal's values. Every
+    /// other field is what the same inputs give under a sourced metal's name.
+    #[test]
+    fn aluminum_and_tungsten_follow_the_temperature_rule_alone() {
+        for (material, spelled, sigma, alpha) in [
+            (Material::Al, "al", 3.0e7, 0.004),
+            (Material::W, "w", 2.0e7, 0.005),
+        ] {
+            let mut model = assignment(material, Some(alpha));
+            model.temperature_k = 400.0;
+            model.reference_temperature_k = 300.0;
+            let problem = modeled(1e-6, 5.0 * NM, sigma, model.clone());
+            let report = effective_conductivity(&problem).unwrap().unwrap();
+            let entry = &report.segments[0];
+            assert_eq!(entry.material, material);
+            assert_eq!(entry.model, SizeModel::Bulk);
+            let expected = sigma / (1.0 + alpha * (400.0 - 300.0));
+            assert!(relative_error(entry.effective_sigma_s_per_m, expected) < 1e-12);
+            assert_eq!(entry.size_resistivity_ratio, 1.0);
+            assert_eq!(entry.size_excess_ohm_m, 0.0);
+
+            let (geometry, _) = effective_geometry(&problem).unwrap();
+            assert_eq!(
+                geometry.segment_defs()[0].sigma.to_bits(),
+                entry.effective_sigma_s_per_m.to_bits(),
+                "the solve takes the echoed σ"
+            );
+
+            // No scattering input was applied, so none is echoed.
+            let mut json = serde_json::to_value(&report).unwrap();
+            assert_eq!(json["segments"][0]["material"], spelled);
+            for key in [
+                "mean_free_path_m",
+                "specularity",
+                "grain_reflection",
+                "grain_size_m",
+            ] {
+                assert!(
+                    json["segments"][0].get(key).is_none(),
+                    "`{key}` was not applied"
+                );
+            }
+
+            // The metal's name is all that sets it apart from a sourced metal.
+            for sourced in [Material::Cu, Material::Ru, Material::Co] {
+                model.segments[0].as_mut().unwrap().material = sourced;
+                let problem = modeled(1e-6, 5.0 * NM, sigma, model.clone());
+                let other = effective_conductivity(&problem).unwrap().unwrap();
+                json["segments"][0]["material"] = serde_json::to_value(sourced).unwrap();
+                assert_eq!(json, serde_json::to_value(&other).unwrap(), "{sourced:?}");
+                assert_eq!(
+                    other.segments[0].effective_sigma_s_per_m.to_bits(),
+                    entry.effective_sigma_s_per_m.to_bits()
+                );
+            }
+
+            // At the reference temperature it is the identity, bit for bit.
+            let problem = modeled(1e-6, 5.0 * NM, sigma, assignment(material, None));
+            let (geometry, report) = effective_geometry(&problem).unwrap();
+            assert!(matches!(geometry, Cow::Borrowed(_)));
+            assert_eq!(
+                report.unwrap().segments[0]
+                    .effective_sigma_s_per_m
+                    .to_bits(),
+                sigma.to_bits()
+            );
+        }
+    }
+
+    /// Issue #477: a size effect needs a mean free path and scattering
+    /// parameters, and none is sourced for aluminum or tungsten. The model is
+    /// refused by name — at the reference temperature and away from it, at
+    /// any dimensions, and beside a copper segment that would model — never
+    /// solved with another metal's parameters.
+    #[test]
+    fn a_size_effect_without_sourced_parameters_is_refused() {
+        for (material, metal) in [(Material::Al, "aluminum"), (Material::W, "tungsten")] {
+            for (temperature_k, width, height) in [
+                (293.15, 68.0 * NM, 45.0 * NM),
+                (358.15, 68.0 * NM, 45.0 * NM),
+                (293.15, 1e-4, 3.5e-5),
+                (293.15, 5.0 * NM, 5.0 * NM),
+            ] {
+                let mut model = assignment(material, Some(0.004));
+                model.size_effects = true;
+                model.temperature_k = temperature_k;
+                let error = effective_conductivity(&modeled(width, height, 5.8e7, model))
+                    .expect_err("a size effect without sourced parameters cannot be modeled");
+                assert!(error.contains("segment 0"), "{error}");
+                assert!(error.contains(metal), "{error}");
+                assert!(error.contains("size_effects"), "{error}");
+                assert!(error.contains("mean free path"), "{error}");
+                assert!(error.contains("scattering parameters"), "{error}");
+            }
+
+            // One unsourced segment refuses the whole model: the copper
+            // segment before it would have modeled.
+            let mut model = assignment(Material::Cu, None);
+            model.size_effects = true;
+            model.segments.push(Some(Assignment {
+                material,
+                alpha_per_k: None,
+            }));
+            let mut problem = modeled(68.0 * NM, 45.0 * NM, 5.8e7, model);
+            problem.geometry = Geometry::from_parts(
+                vec![
+                    Node::new(0.0, 0.0, 0.0),
+                    Node::new(1e-5, 0.0, 0.0),
+                    Node::new(2e-5, 0.0, 0.0),
+                ],
+                vec![
+                    SegmentDef::new(NodeId(0), NodeId(1), 68.0 * NM, 45.0 * NM, 5.8e7),
+                    SegmentDef::new(NodeId(1), NodeId(2), 68.0 * NM, 45.0 * NM, 5.8e7),
+                ],
+            )
+            .unwrap();
+            let error = effective_geometry(&problem)
+                .map(|_| ())
+                .expect_err("one unsourced segment refuses the model");
+            assert!(error.contains("segment 1"), "{error}");
+            assert!(error.contains(metal), "{error}");
+
+            // Assigned `null` instead, that segment keeps its σ and the
+            // copper one models.
+            problem.conductivity.as_mut().unwrap().segments[1] = None;
+            let report = effective_conductivity(&problem).unwrap().unwrap();
+            assert_eq!(report.segments.len(), 1);
+            assert_eq!(report.segments[0].model, SizeModel::ChawlaEq6Wire);
+        }
     }
 
     /// The echo carries every input that produced the effective σ.
@@ -1077,7 +1280,7 @@ mod tests {
         assert_eq!(entry.model, SizeModel::ChawlaEq6Wire);
         assert_eq!(
             entry.mean_free_path_m,
-            Some(Material::Cu.mean_free_path_m())
+            Some(Material::Cu.mean_free_path_m().unwrap())
         );
         assert_eq!(entry.specularity, Some(COPPER_SPECULARITY));
         assert_eq!(entry.grain_reflection, Some(COPPER_GRAIN_REFLECTION));
@@ -1142,7 +1345,10 @@ mod tests {
             serde_json::to_value(effective_conductivity(&problem).unwrap().unwrap()).unwrap();
         let film = &json["segments"][0];
         assert_eq!(film["model"], "diffuse_film");
-        assert_eq!(film["mean_free_path_m"], Material::Ru.mean_free_path_m());
+        assert_eq!(
+            film["mean_free_path_m"],
+            Material::Ru.mean_free_path_m().unwrap()
+        );
         assert_eq!(film["specularity"], 0.0);
         for key in ["grain_reflection", "grain_size_m"] {
             assert!(film.get(key).is_none(), "a film applies no `{key}`");
