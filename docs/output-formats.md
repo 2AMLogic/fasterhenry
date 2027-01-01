@@ -325,7 +325,7 @@ For the 68 nm × 45 nm Cu line of `input-format.md`, solved at 85 °C:
 | `temperature_model` | – | the temperature rule, stated once for every segment |
 | `segments[k]` | – | one entry per assigned segment, in segment order; a segment assigned `null` keeps its σ and is not listed |
 | `.segment` | – | index of the segment in `geometry.segments` |
-| `.material` | – | the assigned metal: `cu`, `ru` or `co` |
+| `.material` | – | the assigned metal, as the document spelled it: `cu`, `ru`, `co`, `al` or `w`. No scattering parameters are modeled for `al` and `w`, so their `.model` is always `bulk` |
 | `.model` | – | the expression applied: `chawla_eq6_wire`, `diffuse_film`, or `bulk` for no size effect |
 | `.assumptions` | – | what that expression assumes about the segment |
 | `.reference_sigma_s_per_m` | S/m | the segment's declared σ: the bulk reference conductivity |

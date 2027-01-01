@@ -1231,3 +1231,45 @@ fn an_invalid_conductivity_model_fails_the_solve_before_writing() {
         assert!(error.contains(named), "{error}");
     }
 }
+
+/// Issue #477: aluminum and tungsten carry no sourced scattering parameters,
+/// so their size effect is refused like any other model the solve cannot
+/// honor — from both entry points, before a `--currents` CSV is touched and
+/// before a solver path is chosen. With size effects off the same line
+/// solves.
+#[test]
+fn a_size_effect_without_sourced_parameters_fails_the_solve_before_writing() {
+    for (material, metal) in [("al", "aluminum"), ("w", "tungsten")] {
+        let line = |size_effects: bool| {
+            serde_json::from_value::<fasterhenry_cli::Problem>(copper_wire_document(
+                68e-9,
+                Some(serde_json::json!({
+                    "temperature_k": 293.15,
+                    "reference_temperature_k": 293.15,
+                    "size_effects": size_effects,
+                    "segments": [{ "material": material }]
+                })),
+            ))
+            .unwrap()
+        };
+        let problem = line(true);
+        let error = run(&problem, None).expect_err("the solve refuses the model");
+        assert!(error.contains(metal), "{error}");
+        assert!(error.contains("mean free path"), "{error}");
+        let mut csv = Vec::new();
+        let error = run_with_currents(&problem, None, SolverChoice::Auto, &mut csv)
+            .expect_err("the currents path refuses it too");
+        assert!(error.contains(metal), "{error}");
+        assert!(csv.is_empty(), "the refusal comes before the CSV header");
+        let error = solver_for(&problem, SolverChoice::Auto).expect_err("so does the path choice");
+        assert!(error.contains(metal), "{error}");
+
+        // The identity model: the declared σ, so the unmodeled line's sweep.
+        let unmodeled: fasterhenry_cli::Problem =
+            serde_json::from_value(copper_wire_document(68e-9, None)).unwrap();
+        assert_eq!(
+            run(&line(false), None).unwrap().without_timing(),
+            run(&unmodeled, None).unwrap().without_timing()
+        );
+    }
+}

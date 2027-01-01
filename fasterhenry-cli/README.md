@@ -337,6 +337,7 @@ Every value below was read from the publication cited with it.
 | `cu` | Chawla et al. Eq. (6), a rectangular wire | 39 nm | 0 | R = 0.30, D = 115 nm | 1.71 µΩ·cm |
 | `ru` | diffuse-surface Fuchs–Sondheimer film (Chawla et al. Eq. (1), p₁ = p₂ = 0) | 6.7 nm | 0 | — | 7.6 µΩ·cm, basal plane |
 | `co` | the same film expression | 19.5 nm | 0 | — | 5.6 µΩ·cm, basal plane |
+| `al`, `w` | none: temperature only | — | — | — | — |
 
 **Cu wires.** J. S. Chawla, F. Gstrein, K. P. O'Brien, J. S. Clarke and D.
 Gall, *Electron scattering at surfaces and grain boundaries in Cu thin films
@@ -383,9 +384,18 @@ the volume resistivity of standard annealed copper is 1.7241 µΩ·cm at 20 °C
 and follows `ρ(T) = ρ20 [1 + (α20 + γ)(T − 20 °C)]` with the coefficient
 0.003 947 /K at 20 °C, which gives 1.5880 µΩ·cm at 0 °C — the coefficient in
 the example above. `alpha_per_k` is always the user's to supply for the
-metal at hand: aluminum, tungsten and a built-in coefficient table are
-deferred until readable sources exist for them (this repository's issue
-#477).
+metal at hand: there is no built-in coefficient table.
+
+**Aluminum and tungsten.** `al` and `w` can be assigned, and carry no
+parameter. Steps 1 and 2 of *What is solved* read only the segment's σ and
+its `alpha_per_k`, so a segment assigned either is solved with
+`σ / (1 + α (T − Tref))` and the result echoes its own metal. No
+publication with a mean free path or scattering parameters for them has
+been read, so `"size_effects": true` on such a segment is an error naming
+the metal and what is missing; it is never solved with another metal's λ.
+Those parameters and a built-in coefficient table are deferred until
+readable sources exist for them (this repository's issue #477 records the
+sources tried).
 
 The result JSON of a modeled run echoes every one of these inputs and the
 effective σ in an additive `conductivity` object, specified in

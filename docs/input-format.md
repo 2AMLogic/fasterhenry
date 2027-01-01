@@ -228,7 +228,8 @@ section, each assigned segment uses an **effective conductivity**. Its
 `sigma` sets the bulk conductivity at the reference temperature. The model
 scales the corresponding resistivity to the run temperature. Enabling size
 effects adds a scattering contribution to that resistivity, lowering the
-effective conductivity. The material selects the scattering parameters.
+effective conductivity. The material selects the scattering parameters;
+`al` and `w` have none, so they take the temperature scaling only.
 The "Conductivity model" section of the `fasterhenry-cli` README gives the
 models, their limits and the published parameters.
 
@@ -243,7 +244,7 @@ An assignment object has two keys:
 
 | field | type | required | meaning |
 |---|---|---|---|
-| `material` | one of `cu`, `ru`, `co` | **yes** | which sourced scattering parameters apply |
+| `material` | one of `cu`, `ru`, `co`, `al`, `w` | **yes** | the segment's metal, echoed with the result. It selects the sourced scattering parameters of `size_effects`: copper, ruthenium and cobalt have them, aluminum and tungsten have none |
 | `alpha_per_k` | number | when the temperature changes | the volume-resistivity coefficient α in K⁻¹: `ρ(T) = ρ(Tref) · [1 + α (T − Tref)]` |
 
 So a Cu line whose `sigma` is stated at 20 °C, solved at 85 °C with its size
@@ -270,15 +271,23 @@ effect, is assigned with:
 - `alpha_per_k` is an input, not a looked-up constant: there is no built-in
   table of temperature coefficients. A run temperature that differs from the
   reference without one is an error.
+- `al` and `w` are assigned for the temperature rule alone, which reads only
+  the segment's `sigma` and its `alpha_per_k`: the effective conductivity is
+  `sigma / (1 + α (T − Tref))`, as for any other metal with `size_effects`
+  off. No mean free path or scattering parameter has been read from a
+  publication for either, so with `size_effects` on, a segment assigned one
+  is an error naming the metal — never a solve with another metal's
+  parameters.
 - Checked when the problem is **solved**, never silently worked around: a
   temperature that is not a positive finite number, a missing or non-finite
   `alpha_per_k` on a temperature change, an assignment count other than the
-  segment count, a `cu` segment too small for its expression under
-  `size_effects` (its width and height must both exceed the 39 nm mean free
-  path), or an effective resistivity that is not positive. Each is an error
-  naming the cause.
-- `material` is strict at parse time: `"al"` is an error naming it, as is a
-  typo in any other key of this section.
+  segment count, an `al` or `w` segment under `size_effects`, a `cu` segment
+  too small for its expression under `size_effects` (its width and height
+  must both exceed the 39 nm mean free path), or an effective resistivity
+  that is not positive. Each is an error naming the cause.
+- `material` is strict at parse time: a metal outside the list, such as
+  `"au"`, is an error naming it, as is a typo in any other key of this
+  section.
 
 ## `planes`
 

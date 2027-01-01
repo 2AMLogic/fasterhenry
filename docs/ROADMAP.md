@@ -91,8 +91,10 @@ gaps. The [compatibility audit](fasthenry-compat.md) records support by field.
 - **Stored nonuniform-plane hierarchies.** The deck reader accepts `file=NONE`
   and rejects a named hierarchy file (#122). The corpus rerun can show whether
   a deck that succeeds in FastHenry needs a stored hierarchy.
-- **Conductivity data.** Extending the JSON model to aluminum, tungsten and
-  built-in temperature coefficients depends on the parameter sources in #477.
+- **Conductivity data.** The JSON model accepts aluminum and tungsten for
+  temperature scaling with a user-supplied coefficient. Their size effects
+  and built-in temperature coefficients depend on the parameter sources
+  recorded in #477.
 
 ## Blocked and waiting
 
@@ -102,7 +104,7 @@ gaps. The [compatibility audit](fasthenry-compat.md) records support by field.
 | [#76 drop-in replacement epic](https://github.com/2AMLogic/fasterhenry/issues/76) | Completion of its remaining child, #74. |
 | [#186 oracle smoke run](https://github.com/2AMLogic/fasterhenry/issues/186) | A maintainer dispatches the workflow and obtains a successful smoke artifact. |
 | [#187 node placement](https://github.com/2AMLogic/fasterhenry/issues/187) | The verified oracle smoke run from #186. |
-| [#477 conductivity data](https://github.com/2AMLogic/fasterhenry/issues/477) | A readable published source for each value, with units, reference temperature, metal phase and applicable microstructure. |
+| Al/W size-effect parameters and built-in temperature coefficients ([#477](https://github.com/2AMLogic/fasterhenry/issues/477) records the sources tried) | A readable published source for each value, with units, reference temperature, metal phase and applicable microstructure. |
 | [#172 Auditor CLI validation](https://github.com/2AMLogic/fasterhenry/issues/172) | A Rust toolchain on the auditor runner or a CLI artifact matched to the audited revision with a provenance check. |
 
 ## Not planned
