@@ -6,15 +6,28 @@ Chronological record of completed work in this repository, maintained by the Gui
 
 ## Archives
 
+- [2026-11](work_log/WORK_LOG_2026-11.md)
 - [2026-10](work_log/WORK_LOG_2026-10.md)
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 
 ## Entries
 
+### 2027-01-01
+
+- **PR #589**: feat: accept aluminum and tungsten in the conductivity model
+- **Issue #477** (closed): Source aluminum and tungsten transport parameters and built-in temperature coefficients
+
+### 2026-12-31
+
+- **PR #587**: docs: refresh the roadmap with shipped features and open waits
+- **Issue #586** (closed): Refresh docs/ROADMAP.md: status line from 2026-12-05 and Next list holds merged work
+
 ### 2026-12-30
 
+- **PR #585**: Remove redundant solver assembly from the pFFT product benchmark
 - **PR #583**: Export broadband SPICE circuits with the iterative solver
 - **PR #582**: docs: re-measure the six iterative stage profiles
+- **Issue #581** (closed): Remove redundant solver assembly from the pFFT product benchmark
 - **Issue #574** (closed): Write a broadband SPICE circuit for problems too large for the dense path
 - **Issue #573** (closed): Re-measure the iterative solver's six stage profiles after the pFFT speed-ups
 
@@ -351,12 +364,4 @@ Chronological record of completed work in this repository, maintained by the Gui
 ### 2026-11-02
 
 - **PR #253**: chore(loom): resync installed Loom to v0.19.1254
-
-### 2026-11-01
-
-- **PR #237**: chore(loom): resync installed Loom to v0.19.1245
-- **PR #236**: fix: remove dangling worktree:return npm script
-- **Issue #234** (closed): package.json worktree:return points at removed .loom/scripts/worktree-return.sh
-- **PR #232**: chore(loom): resync installed Loom to v0.19.1244
-- **PR #231**: Bump Repo Skills 0.24.7 -> 0.25.1
 
