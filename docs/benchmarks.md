@@ -516,7 +516,8 @@ Shown: repeat 2 of 3, the repeat with the median wall time. Wall by repeat, in r
 8.8–9.0×, FFT convolution 5.3–5.6×, the kernel transform only 1.9–2.0×, and
 the projection/spread tables not at all (they take slightly longer on 16
 threads). So those last two together take about a fifth of the 16-thread wall
-time.
+time. (The tables have since been
+[parallelized](#projection-and-spread-tables-in-parallel-592).)
 
 A sweep over more frequencies pays the set-up once, so there the operator
 product rows are what grow. The four of them, divided over the 15 operator
@@ -620,6 +621,48 @@ An earlier one-thread measurement of this profile (commit `d4f0b0f54575`,
 rustc 1.99.0, on a shared host at a load average of 61–67) ran 48–70 %
 longer per size than the 2026-12-26 profiles with wider spreads, and ranked
 the same two stages first with shares within 4 percentage points of theirs.
+
+#### Projection and spread tables in parallel (#592)
+
+The profiles above predate #592, which builds the projection/spread tables
+on all Rayon workers. Each filament fills its own rows of the projection
+table. The grid points are then cut into one contiguous range per worker, and
+each worker collects the entries of its range in filament order, so the
+tables are bit-identical to the serial ones at any thread count.
+
+Measured 2027-01-02 at commit `45d6b3eeec0b` with rustc and cargo 1.101.0 in
+release mode, by the same command, `tools/solve-stage-profile-job.sh` job and
+selection as above: three repeats per cell, showing the stage's time in the
+repeat with the median wall time (min–max over the three). One job
+(`rs-20270102T054840Z-45d6b3ee`) on an AWS EC2 `m6i.4xlarge` (Intel Xeon
+Platinum 8375C, 16 vCPUs on 8 cores, 61 GiB RAM), Linux 7.0.0, under no CPU
+quota; load average 0.57 when the profile began.
+
+```sh
+cargo test --locked --release -p fasterhenry --lib -- --ignored --nocapture solve_stage_profile
+```
+
+Tables stage, in seconds:
+
+| filaments | threads | 2026-12-26, `m6i.4xlarge` | 2026-12-29, `m7i.4xlarge` | after #592, `m6i.4xlarge` | % of wall, after |
+|---|---|---|---|---|---|
+| 9 800 | 1 | 0.062 | 0.058 | 0.060 (0.058–0.060) | 1.3 |
+| 9 800 | 16 | 0.050 | 0.067 | 0.013 (0.011–0.013) | 1.8 |
+| 19 880 | 1 | 0.137 | 0.130 | 0.131 (0.131–0.132) | 1.4 |
+| 19 880 | 16 | 0.147 | 0.140 | 0.018 (0.018–0.018) | 1.1 |
+| 29 928 | 1 | 0.215 | 0.197 | 0.200 (0.198–0.200) | 1.4 |
+| 29 928 | 16 | 0.204 | 0.211 | 0.032 (0.026–0.032) | 1.4 |
+
+**The host class differs from the 2026-12-29 profiles** and matches the
+2026-12-26 ones. The stage was serial in both, though its code changed between
+them: commit `749119d` dropped two grid-sized buffers. On 16 threads it is
+now 3.8–8.2× faster than on 2026-12-26 and 5.2–7.8× faster than on
+2026-12-29. On one thread it costs about what it did. Against its own
+one-thread time, 16 threads are 4.6–7.3× faster. Wall times were 4.50, 9.35
+and 14.20 s on one thread and 0.73, 1.55 and 2.24 s on 16. Only the Tables
+row is recorded here; the other rows of the full profiles above are not
+updated. The impedances printed are identical to those [above](#impedance),
+digit for digit.
 
 #### Paired complex products (#565)
 
