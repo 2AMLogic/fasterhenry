@@ -170,6 +170,7 @@
 mod fft;
 mod grid;
 mod near;
+mod tables;
 
 use std::iter::Sum;
 use std::ops::{AddAssign, Mul};
@@ -426,53 +427,10 @@ impl PfftOperator {
             near::precorrect(filaments, grid.spacing, &projections, &pairs)
         })?;
 
-        let (
-            projection_offsets,
-            projection_index,
-            projection_weight,
-            spread_offsets,
-            spread_filament,
-            spread_weight,
-        ) = timed(Stage::Tables, || {
-            let entry_count: usize = projections.iter().map(|p| p.entries.len()).sum();
-            let mut projection_offsets = Vec::with_capacity(n + 1);
-            projection_offsets.push(0);
-            let mut projection_index = Vec::with_capacity(entry_count);
-            let mut projection_weight = Vec::with_capacity(entry_count);
-            let mut spread_offsets = vec![0usize; grid.len() + 1];
-            for p in projections {
-                for &(point, w) in &p.entries {
-                    let g = grid.index(point.map(|c| c as usize));
-                    spread_offsets[g + 1] += 1;
-                    projection_index.push(g as u32);
-                    projection_weight.push(w);
-                }
-                projection_offsets.push(projection_index.len());
-            }
-            for i in 1..spread_offsets.len() {
-                spread_offsets[i] += spread_offsets[i - 1];
-            }
-            let mut spread_filament = vec![0u32; projection_index.len()];
-            let mut spread_weight = vec![0.0; projection_index.len()];
-            for i in 0..n {
-                for slot in projection_offsets[i]..projection_offsets[i + 1] {
-                    let at = &mut spread_offsets[projection_index[slot] as usize];
-                    spread_filament[*at] = i as u32;
-                    spread_weight[*at] = projection_weight[slot];
-                    *at += 1;
-                }
-            }
-            spread_offsets.copy_within(..grid.len(), 1);
-            spread_offsets[0] = 0;
-
-            (
-                projection_offsets,
-                projection_index,
-                projection_weight,
-                spread_offsets,
-                spread_filament,
-                spread_weight,
-            )
+        let (projection, spread) = timed(Stage::Tables, || {
+            let projection = tables::by_filament(&grid, projections);
+            let spread = tables::by_point(&projection, grid.len());
+            (projection, spread)
         });
 
         let directions: Vec<[f64; 3]> = filaments
@@ -494,12 +452,12 @@ impl PfftOperator {
             n,
             grid: Some(grid),
             directions,
-            projection_offsets,
-            projection_index,
-            projection_weight,
-            spread_offsets,
-            spread_filament,
-            spread_weight,
+            projection_offsets: projection.offsets,
+            projection_index: projection.columns,
+            projection_weight: projection.weights,
+            spread_offsets: spread.offsets,
+            spread_filament: spread.columns,
+            spread_weight: spread.weights,
             components,
             near,
             convolver: Some(convolver),
@@ -867,6 +825,87 @@ mod tests {
                 weight.iter().map(|w| w.to_bits()).collect::<Vec<_>>(),
                 "{params:?}"
             );
+        }
+    }
+
+    /// Projection and spread tables, each as offsets, columns and weight bits.
+    type Tables = [(Vec<usize>, Vec<u32>, Vec<u64>); 2];
+
+    /// Both tables by one serial pass over the filaments.
+    fn serial_tables(filaments: &[Filament], params: &PfftParams, grid: &Grid) -> Tables {
+        let radius = params.near_field_radius * grid.spacing;
+        let mut projection = (vec![0], Vec::new(), Vec::new());
+        let mut rows = vec![Vec::new(); grid.len()];
+        for (i, p) in grid::project_all(grid, filaments, radius)
+            .iter()
+            .enumerate()
+        {
+            for &(point, w) in &p.entries {
+                let g = grid.index(point.map(|c| c as usize));
+                projection.1.push(g as u32);
+                projection.2.push(w.to_bits());
+                rows[g].push((i as u32, w.to_bits()));
+            }
+            projection.0.push(projection.1.len());
+        }
+        let mut spread = (vec![0], Vec::new(), Vec::new());
+        for row in rows {
+            for (i, w) in row {
+                spread.1.push(i);
+                spread.2.push(w);
+            }
+            spread.0.push(spread.1.len());
+        }
+        [projection, spread]
+    }
+
+    #[test]
+    fn tables_match_serial_construction_at_every_pool_size() {
+        let bits = |weights: &[f64]| weights.iter().map(|w| w.to_bits()).collect::<Vec<_>>();
+        let fixture = spread_fixture();
+        // One filament leaves most workers without work in the first table.
+        for filaments in [&fixture[..], &fixture[..1]] {
+            for params in [
+                PfftParams::default(),
+                PfftParams {
+                    grid_spacing: GridSpacing::Fixed(50e-6),
+                    ..PfftParams::default()
+                },
+                PfftParams {
+                    interpolation_order: 1,
+                    ..PfftParams::default()
+                },
+            ] {
+                let grid = PfftOperator::new(filaments, &params).unwrap().grid.unwrap();
+                let serial = serial_tables(filaments, &params, &grid);
+                let rows = || serial[1].0.windows(2).map(|w| w[1] - w[0]);
+                assert!(rows().any(|len| len == 0), "no empty rows");
+                assert!(
+                    filaments.len() == 1 || rows().any(|len| len > 1),
+                    "no shared grid points"
+                );
+                // The last pool has more workers than there are filaments.
+                for threads in [1, 2, 3, 4, 8, 61] {
+                    let pool = rayon::ThreadPoolBuilder::new()
+                        .num_threads(threads)
+                        .build()
+                        .unwrap();
+                    let op = pool.install(|| PfftOperator::new(filaments, &params).unwrap());
+                    let tables = [
+                        (
+                            op.projection_offsets,
+                            op.projection_index,
+                            bits(&op.projection_weight),
+                        ),
+                        (
+                            op.spread_offsets,
+                            op.spread_filament,
+                            bits(&op.spread_weight),
+                        ),
+                    ];
+                    assert!(tables == serial, "{threads} threads, {params:?}");
+                }
+            }
         }
     }
 

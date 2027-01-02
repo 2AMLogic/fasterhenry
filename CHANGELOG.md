@@ -96,6 +96,11 @@ enforces this over every published document.
   quadrature contribution. Results agree with the previous projection to
   rounding (issue #559).
 
+- The iterative path builds its projection and spread tables on all Rayon
+  workers instead of one, so operator set-up is shorter on many threads.
+  Results are bit-identical to the serial construction at every thread count
+  (issue #592).
+
 - **Rust API break** for `fasterhenry_cli::Problem` struct literals. Add
   `planes: vec![]` and `plane_connections: vec![]` for a problem without
   plane declarations. Existing JSON documents and decks need no changes.
